@@ -228,6 +228,12 @@ class LanguageConfig(BaseModel):
     tts: dict[str, str] = Field(default_factory=dict)
     anki: AnkiProfileConfig = Field(default_factory=AnkiProfileConfig)
     back_labels: dict[str, str] = Field(default_factory=dict)
+    # Темы, которых нет в источнике-словаре, но которые нужны словам из учебника
+    # (глаголы, признаки, служебные слова). Дополняют список тем, уже
+    # встречающихся в базе — см. enrich/topics.py. Значение — пояснение для
+    # модели: по одному имени `småord::andre` не догадаться, что туда идёт,
+    # а темы из картинного словаря говорят сами за себя и пояснений не имеют.
+    extra_topics: dict[str, str] = Field(default_factory=dict)
 
     @property
     def prompts_dir(self) -> Path:
