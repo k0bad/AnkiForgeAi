@@ -37,10 +37,16 @@ class AnkiConnectError(Exception):
 class AnkiConnect:
     """Тонкая обёртка над AnkiConnect API."""
 
-    def __init__(self, cfg: Config, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(
+        self, cfg: Config, timeout: float = DEFAULT_TIMEOUT, deck: str | None = None
+    ) -> None:
         profile = resolve_anki_profile(cfg)
         self.url = profile.url
-        self.deck = profile.deck_name
+        # deck — разовая подмена колоды на один запуск (`push --deck`). Постоянная
+        # живёт в languages/{code}/language.yaml, но это файл общего профиля языка:
+        # отправить один набор карточек в отдельную колоду, не переписав его для
+        # всех, иначе было нечем.
+        self.deck = deck or profile.deck_name
         self.note_type = profile.note_type
         self._timeout = timeout
 

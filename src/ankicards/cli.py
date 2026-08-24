@@ -13,6 +13,10 @@
     review skip/suspend <id...>   Отклонить/отложить карточки — без TTY
     review resume <id...>         Вернуть suspended/skipped обратно в review — без TTY
     review edit <id> -f k=v       Отредактировать поля карточки — без TTY
+    enrich forms                  Дозаполнить склонение из Bokmålsordboka (без LLM)
+    enrich pronunciation          Догнать транскрипцию по всей базе (LLM, батчами)
+    enrich examples               Догнать пример с переводом (LLM, батчами)
+    enrich topics                 Разложить по темам слова, пришедшие без неё
     push                          Approved → Anki
     sync                          Обновить кэш заметок из Anki
     delete <id...>                Удалить карточки насовсем (Anki + БД), освободить номер
@@ -27,12 +31,14 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
+from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from .anki.connect import AnkiConnect, AnkiConnectError
@@ -56,6 +62,10 @@ from .doctor import (
     count_images_skipped_not_noun,
     find_inconsistencies,
 )
+from .enrich import backfill, ordbokene
+from .enrich import topics as topics_stage
+from .enrich.examples import enrich_example_batch
+from .enrich.pronunciation import enrich_pronunciation_batch
 from .ingest import bildetema
 from .ingest.topic import ingest_by_topic
 from .ingest.url import ingest_from_url
@@ -96,6 +106,11 @@ review_app = typer.Typer(
     "list/accept/skip/suspend/edit — неинтерактивные, для скриптов и AI-агентов",
 )
 app.add_typer(review_app, name="review")
+enrich_app = typer.Typer(
+    no_args_is_help=True,
+    help="Дозаполнение уже заведённых карточек из внешних источников",
+)
+app.add_typer(enrich_app, name="enrich")
 
 console = Console()
 
@@ -721,15 +736,331 @@ def review_edit_cmd(
     console.print(f"[green]✓[/] {updated.word} обновлено: {', '.join(updates)}")
 
 
-@app.command()
-def push(
+_ENRICH_STATUS_OPT = typer.Option(
+    None,
+    "--status",
+    "-s",
+    help="Только карточки этих статусов (по умолчанию — все, кроме pushed)",
+)
+
+
+@enrich_app.command("forms")
+def enrich_forms_cmd(
+    statuses: list[str] = _ENRICH_STATUS_OPT,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Показать, что изменится, и выйти"),
+    refresh: bool = typer.Option(False, "--refresh", help="Перекачать дамп словаря"),
+    inflected_headwords: bool = typer.Option(
+        False,
+        "--inflected-headwords",
+        help="Заполнять и те карточки, чей заголовок — словоформа (erter → парадигма ert)",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
     language: str | None = _LANGUAGE_OPT,
 ) -> None:
-    """Отправить approved-карточки в Anki."""
+    """Дозаполнить грамматические формы из Bokmålsordboka вместо LLM.
+
+    Берёт склонение из открытого дампа ordbokene.no (CC BY 4.0) — это та самая
+    стадия, которая в обычном пайплайне стоит дороже всех токенов. Слова, которых
+    в словаре нет, и заголовки, оказавшиеся не начальной формой (sokker вместо
+    sokk), не трогаются: их видно в отчёте, решение по ним за человеком.
+
+    Первый запуск качает ~19 МБ и собирает локальный индекс; дальше — с диска.
+    """
+    cfg = _cfg(language)
+    if cfg.language != "nb":
+        console.print(f"[red]✗[/] ordbokene — словарь bokmål, а активный язык {cfg.language}")
+        raise typer.Exit(code=1)
+    db = _open_db(cfg)
+
+    wanted: list[Status] = [s for s in Status if s is not Status.PUSHED]
+    if statuses:
+        try:
+            wanted = [Status(s) for s in statuses]
+        except ValueError as e:
+            allowed = ", ".join(s.value for s in Status)
+            console.print(f"[red]✗[/] {e}. Допустимы: {allowed}")
+            raise typer.Exit(code=1) from e
+
+    cards = [c for status in wanted for c in db.get_by_status(status, language=cfg.language)]
+
+    with bound_run("enrich-forms"):
+        try:
+            path = asyncio.run(ordbokene.ensure_index(cfg, refresh=refresh))
+        except ordbokene.OrdbokeneError as e:
+            console.print(f"[red]✗[/] {e}")
+            raise typer.Exit(code=1) from e
+        with ordbokene.Index(path) as index:
+            report = ordbokene.fill_forms(cards, index, inflected_headwords=inflected_headwords)
+        if not dry_run:
+            for entry in report.filled:
+                card = next(c for c in cards if c.id == entry["id"])
+                db.update_card(card)
+            db.log_action(
+                "enrich_forms",
+                None,
+                {"source": ordbokene.ATTRIBUTION, **report.counts()},
+            )
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "dry_run": dry_run,
+                    "source": ordbokene.ATTRIBUTION,
+                    **report.counts(),
+                    "filled": report.filled,
+                    "ambiguous": [e["id"] for e in report.ambiguous],
+                    "gender_changed": report.gender_changed,
+                    "not_a_lemma": report.not_a_lemma,
+                    "missing": report.missing,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
+
+    _print_forms_report(report, dry_run=dry_run)
+
+
+def _print_forms_report(report: ordbokene.FillReport, dry_run: bool) -> None:
+    counts = report.counts()
+    verb = "нашлось" if dry_run else "заполнено"
+    console.print(f"[green]✓[/] {verb} парадигм: {counts['filled']} — {ordbokene.ATTRIBUTION}")
+    by_method: dict[str, int] = {}
+    for entry in report.filled:
+        by_method[entry["method"]] = by_method.get(entry["method"], 0) + 1
+    if by_method:
+        detail = ", ".join(f"{method}: {n}" for method, n in sorted(by_method.items()))
+        console.print(f"  {detail}")
+    if report.ambiguous:
+        console.print(
+            f"[yellow]![/] у {len(report.ambiguous)} слов в bokmål несколько равноправных "
+            "норм — взята умеренная (barnene, а не barna)"
+        )
+    for entry in report.gender_changed:
+        console.print(
+            f"[yellow]![/] {entry['id']} {entry['word']}: род {entry['was']} → {entry['now']} "
+            "(по словарю)"
+        )
+    if report.not_a_lemma:
+        console.print(
+            f"[yellow]![/] заголовок не начальная форма ({len(report.not_a_lemma)}) — "
+            "формы не ставились:"
+        )
+        for entry in report.not_a_lemma:
+            console.print(f"    {entry['id']:>4} {entry['word']} → {', '.join(entry['lemmas'])}")
+    if report.missing:
+        words = ", ".join(f"{e['word']}" for e in report.missing)
+        console.print(f"[dim]нет в словаре ({len(report.missing)}): {words}[/]")
+    if dry_run:
+        console.print("[dim]--dry-run: в базу ничего не записано[/]")
+
+
+_CHUNK_OPT = typer.Option(
+    backfill.DEFAULT_CHUNK, "--chunk", help="Сколько карточек уходит в один LLM-вызов"
+)
+_LIMIT_OPT = typer.Option(
+    0, "--limit", help="Обработать не больше N карточек (0 — все); удобно для пробного прогона"
+)
+
+
+def _backfill_targets(cfg: Config, db: Database, statuses: list[str]) -> list[Card]:
+    wanted: list[Status] = [s for s in Status if s is not Status.PUSHED]
+    if statuses:
+        try:
+            wanted = [Status(s) for s in statuses]
+        except ValueError as e:
+            allowed = ", ".join(s.value for s in Status)
+            console.print(f"[red]✗[/] {e}. Допустимы: {allowed}")
+            raise typer.Exit(code=1) from e
+    # pending первыми: это слова, которые человек внёс сам и которые пока пустые,
+    # тогда как review-карточки из Bildetema уже приехали с фото и звуком.
+    order = {Status.PENDING: 0, Status.REVIEW: 1}
+    cards = [c for status in wanted for c in db.get_by_status(status, language=cfg.language)]
+    cards.sort(key=lambda c: (order.get(c.status, 2), c.id or 0))
+    return cards
+
+
+async def _run_backfill(
+    stage: str,
+    fn: backfill.StageFn,
+    is_complete: Callable[[Card], bool],
+    cards: list[Card],
+    db: Database,
+    chunk: int,
+    dry_run: bool,
+    limit: int = 0,
+) -> backfill.BackfillReport:
+    pending = sum(1 for c in cards if not is_complete(c))
+    if limit:
+        pending = min(pending, limit)
+    console.print(f"[cyan]→[/] {stage}: {pending} карточек, по {chunk} за вызов")
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TextColumn("{task.completed}/{task.total}"),
+        TimeElapsedColumn(),
+        console=console,
+    ) as bar:
+        task = bar.add_task(stage, total=max(pending, 1))
+
+        def _tick(done: int, total: int) -> None:
+            bar.update(task, completed=done, total=total)
+
+        return await backfill.backfill_stage(
+            stage,
+            fn,
+            is_complete,
+            cards,
+            db,
+            chunk_size=chunk,
+            progress=_tick,
+            dry_run=dry_run,
+            limit=limit,
+        )
+
+
+def _print_backfill_report(report: backfill.BackfillReport) -> None:
+    counts = report.counts()
+    console.print(
+        f"[green]✓[/] {report.stage}: заполнено {counts['done']} за {counts['calls']} вызовов"
+    )
+    if report.empty:
+        ids = ", ".join(str(i) for i in report.empty[:20])
+        more = f" (+{len(report.empty) - 20})" if len(report.empty) > 20 else ""
+        console.print(f"[yellow]![/] модель ничего не вернула для {len(report.empty)}: {ids}{more}")
+    for failure in report.failed:
+        console.print(
+            f"[red]✗[/] сорвался вызов на {len(failure['ids'])} карточках: {failure['error'][:160]}"
+        )
+    if report.failed:
+        console.print("[dim]повторный запуск той же команды доберёт то, что не легло[/]")
+
+
+@enrich_app.command("pronunciation")
+def enrich_pronunciation_cmd(
+    statuses: list[str] = _ENRICH_STATUS_OPT,
+    chunk: int = _CHUNK_OPT,
+    limit: int = _LIMIT_OPT,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Показать объём работы и выйти"),
+    language: str | None = _LANGUAGE_OPT,
+) -> None:
+    """Догнать транскрипцию у карточек, где её нет (LLM, батчами).
+
+    Тип транскрипции — из `transcription:` в config.yaml. Статус карточек не
+    меняется: это дозаполнение поля, решение по карточке остаётся за человеком.
+    """
     cfg = _cfg(language)
     db = _open_db(cfg)
-    anki = AnkiConnect(cfg)
+    cards = _backfill_targets(cfg, db, statuses)
+    with bound_run("enrich-pronunciation"):
+        report = asyncio.run(
+            _run_backfill(
+                "pronunciation",
+                enrich_pronunciation_batch,
+                lambda c: bool(c.pronunciation),
+                cards,
+                db,
+                chunk,
+                dry_run,
+                limit,
+            )
+        )
+    _print_backfill_report(report)
+
+
+@enrich_app.command("examples")
+def enrich_examples_cmd(
+    statuses: list[str] = _ENRICH_STATUS_OPT,
+    chunk: int = _CHUNK_OPT,
+    limit: int = _LIMIT_OPT,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Показать объём работы и выйти"),
+    language: str | None = _LANGUAGE_OPT,
+) -> None:
+    """Догнать пример с переводом у карточек, где его нет (LLM, батчами)."""
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+    cards = _backfill_targets(cfg, db, statuses)
+    with bound_run("enrich-examples"):
+        report = asyncio.run(
+            _run_backfill(
+                "examples",
+                enrich_example_batch,
+                lambda c: bool(c.example and c.example_translation),
+                cards,
+                db,
+                chunk,
+                dry_run,
+                limit,
+            )
+        )
+    _print_backfill_report(report)
+
+
+@enrich_app.command("topics")
+def enrich_topics_cmd(
+    statuses: list[str] = _ENRICH_STATUS_OPT,
+    chunk: int = _CHUNK_OPT,
+    limit: int = _LIMIT_OPT,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Показать объём работы и выйти"),
+    language: str | None = _LANGUAGE_OPT,
+) -> None:
+    """Разложить по темам слова, пришедшие без неё или с придуманной на ходу.
+
+    Справочник тем — те, что уже есть в базе, плюс `extra_topics` из языкового
+    профиля. Слову, которому ни одна тема не подходит, модель отвечает `null`, и
+    карточка остаётся как была: пустая тема лучше натянутой.
+    """
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+    cards = _backfill_targets(cfg, db, statuses)
+    taxonomy = topics_stage.known_topics(db, cfg)
+    console.print(f"[cyan]→[/] справочник тем: {len(taxonomy)}")
+    with bound_run("enrich-topics"):
+        report = asyncio.run(
+            _run_backfill(
+                "topics",
+                topics_stage.classify_topics_batch(taxonomy),
+                topics_stage.has_topic,
+                cards,
+                db,
+                chunk,
+                dry_run,
+                limit,
+            )
+        )
+    _print_backfill_report(report)
+    if report.done and not dry_run:
+        counts: dict[str, int] = {}
+        for card in cards:
+            if card.id in set(report.done) and card.topic:
+                counts[card.topic] = counts.get(card.topic, 0) + 1
+        for topic, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+            console.print(f"    {n:>3}  {topic}")
+
+
+@app.command()
+def push(
+    deck: str | None = typer.Option(
+        None, "--deck", help="Отправить в эту колоду вместо той, что в профиле языка"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
+    language: str | None = _LANGUAGE_OPT,
+) -> None:
+    """Отправить approved-карточки в Anki.
+
+    `--deck` подменяет колоду на один запуск. Постоянная лежит в
+    `languages/{code}/language.yaml`, но это общий профиль языка: отправить
+    отдельный набор карточек в свою колоду, не переписав его для всех, иначе
+    было нечем. Колода верхнего уровня, а не подколода: `deck:Norsk` в Anki
+    матчит и вложенные, так что `sync` соседней базы затянул бы чужие заметки.
+    """
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+    anki = AnkiConnect(cfg, deck=deck)
+    if deck:
+        console.print(f"[cyan]→[/] колода: {anki.deck}")
 
     async def _run() -> tuple[int, list[dict]]:
         count = await push_approved(db, anki, cfg)

@@ -23,6 +23,7 @@ from ankicards.config import (
     ReviewConfig,
     TagsConfig,
     TTSConfig,
+    resolve_anki_profile,
 )
 from ankicards.db import Database
 from ankicards.models import POS, Card, Status
@@ -147,3 +148,15 @@ def test_ankiconnect_resolves_deck_from_active_language_not_static_config_copy(
     anki = AnkiConnect(cfg)
 
     assert anki.deck == "Deutsch"
+
+
+def test_deck_can_be_overridden_for_one_run(tmp_path: Path) -> None:
+    """`push --deck` — разовая подмена: постоянная колода в общем профиле языка,
+    и переписывать её ради одного набора карточек нельзя."""
+    cfg = _make_config(tmp_path)
+
+    assert AnkiConnect(cfg).deck == resolve_anki_profile(cfg).deck_name
+    assert AnkiConnect(cfg, deck="Bildetema").deck == "Bildetema"
+    # пустая строка — не подмена, а «не задано»: остаётся колода профиля
+    assert AnkiConnect(cfg, deck="").deck == resolve_anki_profile(cfg).deck_name
+
