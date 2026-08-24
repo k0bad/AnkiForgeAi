@@ -5,6 +5,72 @@ All notable changes to AnkiForgeAI will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `ankiforgeai enrich forms` — fills grammatical forms from Bokmålsordboka instead of
+  the LLM. Grammar is the most expensive stage in the pipeline, and Norwegian inflection
+  is already written down: Språkrådet and UiB publish the whole dictionary under
+  **CC BY 4.0** as a weekly dump (`article.json.gz`, ~19 MB, 93 703 articles) with every
+  word form and its tags. The dump is downloaded once, compiled into a local SQLite
+  index under `data/ordbokene/`, and read from disk afterwards. On the existing base it
+  filled 898 paradigms at zero token cost, taking cards with a complete paradigm from
+  205 to 1103 out of 1146.
+  Three things it does beyond a plain lookup. Where a headword is not in the dictionary
+  but is a compound, the paradigm comes from its last root (`labfrakk` declines like
+  `frakk`). Where bokmål allows two equally standard norms (`barna` / `barnene`), the
+  moderate one is chosen — that is what textbooks use and what the model already
+  generated for the rest of the base. Where the card carries a gender the dictionary
+  does not list for that word, the dictionary wins and the change is reported, which is
+  how seven wrong genders inherited from earlier imports got corrected.
+  What it deliberately does **not** touch: headwords that are inflected forms rather
+  than lemmas (`sokker`, `spør`) — a paradigm there would contradict the card's own
+  headword — and words absent from the dictionary. Both are listed in the report and
+  left to a human. `--dry-run`, `--status`, `--json`, `--refresh`.
+  Pronunciation is not taken from this source: the dump carries it for 4.7 % of
+  articles, essentially only loanwords.
+- `ankiforgeai enrich topics` — sorts cards into topics, which is where the `topic::`
+  Anki tag comes from. Cards imported from the picture dictionary get theirs for free
+  (Bildetema keeps its own tree, `dyr::fugler`), but a word typed in from a lesson or a
+  spreadsheet arrives either with no topic at all or with one invented on the spot
+  (`еда-и-напитки` sitting next to the existing `mat-og-drikke`). In Anki's tag tree
+  those pile up separately and cannot be sorted alongside anything.
+  The catalogue is built from two sources: topics already present in the DB — that is,
+  the source dictionary's own tree — plus `extra_topics` from the language profile, for
+  what a picture dictionary cannot have in principle. Bildetema is a dictionary of
+  *nouns*: it has no topic for a verb, an adverb or a preposition, so 74 of the 162
+  unsorted cards had nowhere to go. `languages/nb/language.yaml` now adds fourteen:
+  `handlinger::*`, `egenskaper`, `småord::*`, `språk-og-skrift`, `butikk-og-handel`,
+  `arbeid-og-yrke`, `gård-og-landbruk`, `former-og-figurer`, `bygninger-og-by`. Each
+  carries a one-line hint that goes into the prompt — a bare `småord::andre` means
+  nothing to a model and collected whatever happened to be left over, and adding the
+  hints took accuracy on the same cards from 30 % to 98 %.
+  The stage invents nothing. A topic outside the catalogue is dropped rather than
+  accepted (it would create a tag-tree branch holding one card that nobody asked for),
+  and a word that fits nothing gets `null` and is left exactly as it was: an empty topic
+  is better than a forced one, because a person notices the empty one and never notices
+  the wrong one. On the existing base it sorted 157 of 162 cards, the remaining five
+  declined rather than guessed. Runs on the same chunking as the other backfills.
+- `ankiforgeai enrich pronunciation` and `ankiforgeai enrich examples` — backfill a
+  single enrich stage across the whole accumulated base, rather than over a fresh batch
+  from ingest. The pipeline's own stage (`pipeline._run_enrich_stage`) sends everything
+  handed to it in one LLM call, which is right for twenty freshly ingested words and
+  wrong for a thousand stored ones: the reply is cut off at the token limit and the
+  cards the model never reached stay silently empty.
+  So `enrich/backfill.py` splits the work into chunks, sends one call per chunk, and
+  **writes each chunk to the DB as it lands** — an interrupted run keeps what it already
+  did and re-running continues from there. A failed chunk is reported and skipped
+  instead of aborting the run. Neither command changes card status: this is filling in
+  fields, and the decision about a card stays with the human.
+  `--chunk N` (default 30), `--limit N`, `--status`, `--dry-run`. The default is 30
+  rather than "as many as fit" because on `llm.provider=claude_cli` a chunk of 50
+  consistently came back as `is_error` after ~180 s — the generation hits a server-side
+  ceiling and never completes, and three retries turn that into nine lost minutes per
+  chunk. `--limit` counts only cards that still need the stage, so a repeated run moves
+  forward instead of spending the quota on cards that are already done.
+  The other failure to expect on this provider is a plain `429`: `claude_cli` shares the
+  rate limit of the interactive Claude Code login, so a long backfill can run the quota
+  out mid-way. It surfaces as a failed chunk (visibly fast — under a second, with
+  `api_error_status: 429`, unlike the slow ceiling failure above), nothing is written for
+  it, and re-running the same command once the limit resets picks up exactly what is
+  still missing.
 - `ankiforgeai ingest bildetema <TOPIC>` — imports words from the Bildetema picture
   dictionary (NAFO / OsloMet, https://nybildetema.oslomet.no) together with **its own
   photographs and human-recorded audio**, so a card arrives already illustrated and
@@ -186,6 +252,49 @@ All notable changes to AnkiForgeAI will be documented in this file.
   `verified::` tag.
 
 ### Fixed
+- `push` no longer lets one deck's media overwrite another's. Media filenames are
+  `{card.id}_nb.mp3` / `{card.id}.jpg`, and `card.id` is unique only inside one SQLite
+  base — but `collection.media` is a single flat folder shared by the whole Anki
+  collection. Two bases therefore produce two different files called `1_nb.mp3`, and
+  `storeMediaFile` defaults to `deleteExisting: true`, which silently replaces the one
+  already there. Pushing a second base of 1223 cards overwrote the audio of all 297
+  notes in the neighbouring deck: the card read `en lue` ("шапка") and played `hvit`.
+  Nothing reported an error — both the note and the file existed, they had simply
+  stopped belonging to each other.
+  `store_media` now sends `deleteExisting: false`, so identical content still lands
+  under the same name (re-pushing a card does not multiply files) while diverging
+  content is stored beside it under a name carrying its hash. `push_approved` writes
+  the name that came *back* into the note instead of the one it asked for — previously
+  the return value was discarded, which is what made the note point at the other deck's
+  file. Local filenames stay deterministic: `card.audio` / `card.image` are rewritten in
+  memory only, and the `UPDATE` after the push touches just `status` and `anki_note_id`.
+  The collision is not hypothetical and the fix does not repair what it already broke —
+  an affected collection needs its media re-uploaded under names that do not clash.
+
+### Fixed
+- The `tags:` section of `config.yaml` now actually does something. `TagsConfig` has
+  offered `topic_prefix` / `level_prefix` / `pos_prefix` / `source_prefix` all along, but
+  `Card.auto_tags()` wrote `topic::` / `level::` / `pos::` / `source::` as literals and
+  never read them — the setting existed with no effect, so renaming a prefix silently
+  did nothing. `auto_tags()` now takes the section as an argument and falls back to the
+  active config; `push_approved` passes its own `cfg.tags`, so tags are built from the
+  same `Config` as the rest of the run, including one overridden by `--language`.
+- `Database.update_card` now writes the `topic` column. It was missing for the same
+  reason `pos` once was: topic looked like something only the importer set, so the
+  UPDATE never listed it. Anything that changes a topic outside of ingest — now
+  `enrich topics` — had its result live in the object and die with it, taking the
+  `topic::` tag with it.
+- Renaming a card's headword through `review edit` no longer leaves fields derived from
+  the old word behind. Only `forms` were cleared, and only when `pos` changed — so
+  editing `word` kept a paradigm belonging to a different lemma, a transcription reading
+  the previous word, and an example sentence containing it. A word change now clears
+  `forms`, `pronunciation`, `example` and `example_translation`, while a value passed in
+  the same call (`-f word=sokk -f example=...`) still wins over the clearing.
+- `enrich forms` no longer reports a word as absent from the dictionary when a usable
+  paradigm exists. Some ordbokene articles carry a degenerate `paradigm_info` holding
+  the lemma and no word forms at all (`ert` → `{"indefinite_singular": "ert"}`); when it
+  came first, that empty one was chosen over the full paradigm sitting beside it. The
+  richest paradigm now wins before any other preference is applied.
 - The audio player on the review page can be clicked again. Its CSS pinned
   `height: 32px`, but Chrome's native control is 54px and its buttons live in a shadow
   DOM that does not scale — the play button was simply clipped away. The sound itself
