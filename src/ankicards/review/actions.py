@@ -18,7 +18,23 @@ from ..pipeline import _record, delete_card_record, enrich_and_generate_media
 # (ingest bildetema берёт её из артикля, а у бесартиклевых слов — из LLM, который
 # может и не ответить). Без правки такую карточку оставалось только удалить и
 # импортировать заново. Значение проверяется по enum — см. _validated().
-EDITABLE_FIELDS = ("word", "translation", "example", "example_translation", "pos")
+# topic здесь потому, что тема — не украшение, а механизм сортировки: из неё
+# растёт тег `topic::`, которым в Anki режут колоды. `enrich topics` намеренно
+# оставляет человеку то, чему не нашла места (пустая тема лучше натянутой), и без
+# правки этого поля разложить такую карточку было нечем.
+EDITABLE_FIELDS = (
+    "word",
+    "translation",
+    "example",
+    "example_translation",
+    "pos",
+    "topic",
+    # image_query — англ. gloss, по которому ищется фото. Модель ставит его сама и
+    # регулярно попадается на ложных друзьях: `hat` («ненависть») превратился в
+    # `classic fedora hat`, `bart` («усы») — в `beard`. Увидеть это можно только
+    # глазами на ревью, и тогда нужно чем-то поправить.
+    "image_query",
+)
 
 # Сколько карточек уходит в enrichment за один заход accept_cards(). Тот же предел,
 # что и у `ingest bildetema --batch-size`: enrich-стадия шлёт один LLM-вызов на весь
@@ -181,14 +197,27 @@ def edit_card(
     # к новому не относятся (склонение существительного у глагола — мусор, а не
     # данные). Пустое поле честнее неверного, и следующий accept сгенерирует
     # правильные — enrich_grammar_batch смотрит как раз на card.pos.
-    clear_forms = "pos" in updates and updates["pos"] != card.pos.value
+    cleared: set[str] = set()
+    if "pos" in updates and updates["pos"] != card.pos.value:
+        cleared.add("forms")
+    # Смена самого заголовка обесценивает всё, что из него выведено: парадигму
+    # (sokker склоняется не как sokk), транскрипцию (она читает прежнее слово) и
+    # пример вместе с переводом (в предложении стоит прежнее слово). Раньше
+    # чистились только формы и только при смене pos, так что переименование
+    # оставляло карточку внутренне противоречивой — заголовок один, а
+    # произношение и пример про другое слово.
+    if "word" in updates and updates["word"] != card.word:
+        cleared |= {"forms", "pronunciation", "example", "example_translation"}
+    # Явно присланное значение сильнее сброса: `-f word=sokk -f example=...`
+    # должен записать пример, а не обнулить его следом.
+    cleared -= set(updates)
 
     with db.connect() as conn:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
-        if clear_forms:
-            set_clause += ", forms = NULL"
+        for column in sorted(cleared):
+            set_clause += f", {column} = NULL"
         conn.execute(f"UPDATE cards SET {set_clause} WHERE id = ?", (*updates.values(), card_id))
-    _record(db, "info", "review_edit", card_id, **updates)
+    _record(db, "info", "review_edit", card_id, **updates, cleared=sorted(cleared))
 
     updated = db.get_by_id(card_id)
     assert updated is not None

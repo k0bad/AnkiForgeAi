@@ -136,6 +136,77 @@ def test_edit_card_updates_fields_and_logs_action(db: Database) -> None:
     assert "review_edit" in _audit_actions(db, card.id)
 
 
+def test_edit_word_clears_what_was_derived_from_it(db: Database) -> None:
+    """Переименование обесценивает парадигму, транскрипцию и пример разом."""
+    card = _card("sokker")
+    card.forms = {"gender": "m", "indefinite_singular": "sokker"}
+    card.pronunciation = "соккер"
+    card.example = "Jeg har nye sokker."
+    card.example_translation = "У меня новые носки."
+    db.insert_card(card)
+
+    updated = actions.edit_card(card.id, {"word": "sokk"}, db)
+
+    assert updated.word == "sokk"
+    assert updated.forms is None
+    assert updated.pronunciation is None
+    assert updated.example is None
+    assert updated.example_translation is None
+    assert updated.translation == "дом"  # не выведено из заголовка — остаётся
+
+
+def test_edit_word_keeps_explicitly_given_values(db: Database) -> None:
+    """Присланное в том же вызове поле сильнее сброса, иначе его тут же обнулит."""
+    card = _card("sokker")
+    card.example = "Jeg har nye sokker."
+    db.insert_card(card)
+
+    updated = actions.edit_card(card.id, {"word": "sokk", "example": "Jeg mistet en sokk."}, db)
+
+    assert updated.word == "sokk"
+    assert updated.example == "Jeg mistet en sokk."
+
+
+def test_edit_without_word_change_keeps_derived_fields(db: Database) -> None:
+    card = _card("hus")
+    card.pronunciation = "хюс"
+    card.example = "Huset er stort."
+    db.insert_card(card)
+
+    updated = actions.edit_card(card.id, {"word": "hus", "translation": "домик"}, db)
+
+    assert updated.pronunciation == "хюс"
+    assert updated.example == "Huset er stort."
+
+
+def test_topic_is_editable(db: Database) -> None:
+    """Тема — механизм сортировки, и то, что не разложила стадия, правит человек."""
+    card = _card("holder")
+    card.topic = "части-дома"
+    db.insert_card(card)
+
+    updated = actions.edit_card(card.id, {"topic": "hus-og-hjem::gang"}, db)
+
+    assert updated.topic == "hus-og-hjem::gang"
+    assert "topic::hus-og-hjem::gang" in updated.auto_tags()
+
+
+def test_update_card_persists_the_image_query(db: Database) -> None:
+    """Англ. gloss стоит отдельного LLM-вызова на карточку — терять его нельзя.
+
+    Пока колонки не было в UPDATE, вызов делался впустую: фото искалось по
+    норвежскому слову, а на повторном accept gloss генерировался заново.
+    """
+    card = _card("sykdom")
+    db.insert_card(card)
+    card.image_query = "illness"
+    db.update_card(card)
+
+    saved = db.get_by_id(card.id)
+    assert saved is not None
+    assert saved.image_query == "illness"
+
+
 def test_set_status_raises_on_missing_card(db: Database) -> None:
     with pytest.raises(ValueError, match="не найдены"):
         actions.skip_cards([999], db)
