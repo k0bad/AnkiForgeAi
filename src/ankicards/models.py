@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .config import TagsConfig, get_config
+
 # Префикс тега «эту карточку человек посмотрел глазами и одобрил» (Card.mark_verified).
 # Отдельно от auto_tags(): те выводятся из метаданных карточки и появляются сами,
 # а этот ставится только действием человека — импортированному материалу (ingest
@@ -123,18 +125,29 @@ class Card(BaseModel):
         """Карточку уже подтверждал человек (см. mark_verified)."""
         return any(t.startswith(f"{VERIFIED_TAG_PREFIX}::") for t in self.tags)
 
-    def auto_tags(self) -> list[str]:
-        """Сгенерировать иерархические теги Anki из метаданных."""
+    def auto_tags(self, tags: TagsConfig | None = None) -> list[str]:
+        """Сгенерировать иерархические теги Anki из метаданных.
+
+        Префиксы берутся из секции `tags:` в config.yaml. Раньше они стояли здесь
+        литералами, и секция не делала ничего: переименовать `topic::` во что-то
+        своё было нельзя — настройка была, эффекта не было.
+
+        `tags=None` — прочитать активный конфиг. Код, у которого Config уже под
+        рукой (pipeline.push_approved), передаёт секцию явно: так теги считаются
+        из того же Config, что и всё остальное в этом запуске, включая
+        подменённый через `--language`.
+        """
+        prefixes = tags if tags is not None else get_config().tags
         result = list(self.tags)
         if self.topic:
-            result.append(f"topic::{self.topic}")
+            result.append(f"{prefixes.topic_prefix}::{self.topic}")
         if self.level:
-            result.append(f"level::{self.level.value}")
-        result.append(f"pos::{self.pos.value}")
+            result.append(f"{prefixes.level_prefix}::{self.level.value}")
+        result.append(f"{prefixes.pos_prefix}::{self.pos.value}")
         if self.source:
             # source может содержать URL — берём только домен или префикс
             src = self.source.split(":")[0] if ":" in self.source else self.source
-            result.append(f"source::{src}")
+            result.append(f"{prefixes.source_prefix}::{src}")
         return result
 
 

@@ -456,7 +456,7 @@ async def push_approved(db: Database, anki: AnkiConnect, cfg: Config) -> int:
                     await anki.store_media(card.image, image_path)
 
             fields = card_to_anki_fields(card)
-            tags = card.auto_tags()
+            tags = card.auto_tags(cfg.tags)
             note_id = await anki.add_note(fields=fields, tags=tags)
 
             card.anki_note_id = note_id
