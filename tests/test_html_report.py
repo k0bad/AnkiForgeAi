@@ -74,6 +74,17 @@ def test_audio_player_is_not_squashed_below_its_native_height(tmp_path: Path) ->
     )
 
 
+def test_audio_is_not_told_to_skip_preloading(tmp_path: Path) -> None:
+    """preload="none" имеет смысл для файла по сети — но mp3 вшит в саму страницу.
+
+    Тянуть нечего, экономии нет, а браузер из-за запрета не читает длительность
+    (рисует «0:00 / 0:00») и во встроенных превью-панелях не даёт нажать play.
+    """
+    page = _page(tmp_path)
+
+    assert 'preload="none"' not in page
+
+
 def test_audio_is_embedded_as_a_playable_data_uri(tmp_path: Path) -> None:
     """Страница обязана быть самодостаточной: ссылка на файл на диске переживёт
     открытие локально, но не пересылку и не Artifact."""
