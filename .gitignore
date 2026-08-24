@@ -18,12 +18,15 @@ venv/
 
 # Данные пользователя
 data/ankicards.db
+data/ankicards.db.bak*
 data/ankicards.db-journal
 data/ankicards.db-wal
 data/ankicards.db-shm
 data/logs/
 # кэш базы Bildetema (~29 МБ, скачивается сам при первом ingest)
 data/bildetema/
+# индекс парадигм Bokmålsordboka (собирается сам при первом `enrich forms`)
+data/ordbokene/
 # страницы `ankiforgeai review html`
 data/review/
 media/audio/*.mp3
