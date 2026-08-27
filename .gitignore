@@ -18,7 +18,11 @@ venv/
 
 # Данные пользователя
 data/ankicards.db
-data/ankicards.db.bak*
+data/ankicards.db.*
+# экспорт колод из Anki (exportPackage) — резервные копии перед правкой заметок
+*.apkg
+# каталог media, отложенный перед перенумерацией
+media.bak-*/
 data/ankicards.db-journal
 data/ankicards.db-wal
 data/ankicards.db-shm
