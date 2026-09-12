@@ -68,6 +68,14 @@ All notable changes to AnkiForgeAI will be documented in this file.
   review. Re-accepting a card neither duplicates the tag nor rewrites the first date.
 
 ### Changed
+- The card image now appears only on the back. On the front it turned recall into
+  recognition: the photo was understood at a glance and the word itself never got
+  retrieved. The front keeps word/POS/audio; on the back the image is a real column
+  next to the examples/forms panels instead of the 10%-opacity ghost it used to be.
+  The "no image" placeholder is gone with it — panels take the full width, which is
+  the normal state for every non-noun card. Field slot `front_image` is now `image`
+  (only matters for a `language.yaml` that overrides `anki.fields`). Re-run
+  `ankiforgeai init` to push the new templates to an existing Note Type.
 - `ankiforgeai push --deck NAME` sends one run to a different deck than the language
   profile's. The deck came from `languages/{code}/language.yaml` → `anki.deck_name`
   alone, so material that belongs in its own deck — a picture-dictionary import, a
