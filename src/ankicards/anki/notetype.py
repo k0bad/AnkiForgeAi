@@ -38,13 +38,13 @@ CARD_TEMPLATE_NAME = "Recognition"
 
 # ───────────── Схема полей по умолчанию ─────────────
 # "Business card" дизайн (design_handoff_language_card): физическая карточка
-# 85x55мм. Front — фоновое фото слоями (размытая подложка + чёткий вырезанный
-# subject + directional-скрим) под word/POS/audio. Back — компактная шапка
-# (recap word+pronunciation, POS/Level/Audio пилюли, Translation справа),
-# затем табы examples/forms (реальный JS-переключатель, см. _TAB_SCRIPT),
-# footer с Topic/ID. POS/Audio/Image используются и на фронте, и на бэке —
-# у каждого свой слот (pos/front_audio/front_image), задействованный обоими
-# билдерами шаблона напрямую, без отдельного механизма recap.
+# 85x55мм. Front — только word/POS/audio, без картинки: фото на вопросе
+# подменяет recall на recognition (узнал по картинке — слово не вспоминал).
+# Back — компактная шапка (recap word+pronunciation, POS/Level/Audio пилюли,
+# Translation справа), затем табы examples/forms (реальный JS-переключатель,
+# см. _TAB_SCRIPT) с колонкой Image справа, footer с Topic/ID. POS/Audio
+# используются и на фронте, и на бэке — у каждого свой слот (pos/front_audio),
+# задействованный обоими билдерами шаблона напрямую, без отдельного механизма recap.
 
 # ВАЖНО: порядок списка — это inOrderFields (field_names(), порядок полей в
 # редакторе заметок Anki). На порядок зон бэка не влияет — тот фиксирован в
@@ -75,9 +75,7 @@ DEFAULT_FIELDS: list[NoteFieldDef] = [
     NoteFieldDef(
         name="Forms", source="forms_grid_html", slot="forms", optional=True, css_class="forms-grid"
     ),
-    NoteFieldDef(
-        name="Image", source="image_html", slot="front_image", optional=True, css_class="bg"
-    ),
+    NoteFieldDef(name="Image", source="image_html", slot="image", optional=True),
     NoteFieldDef(name="Audio", source="audio_html", slot="front_audio", css_class="audio"),
     NoteFieldDef(name="Level", source="level", slot="level", optional=True, css_class="level"),
     NoteFieldDef(name="Topic", source="topic", slot="topic", optional=True, css_class="topic"),
@@ -171,37 +169,7 @@ CSS = """.card {
 
 .front { padding: 4.5mm; display: flex; }
 
-.front .bg { position: absolute; inset: 0; overflow: hidden; }
-.front .bg-ambient img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    filter: blur(14px) saturate(.7);
-    opacity: .28;
-    transform: scale(1.15);
-}
-.front .bg-subject img {
-    position: absolute;
-    top: 2mm;
-    right: 1mm;
-    bottom: 1mm;
-    width: 44%;
-    object-fit: contain;
-    object-position: bottom right;
-    opacity: .95;
-    -webkit-mask-image: radial-gradient(ellipse 78% 82% at 62% 55%, #000 52%, transparent 88%);
-    mask-image: radial-gradient(ellipse 78% 82% at 62% 55%, #000 52%, transparent 88%);
-}
-.front .scrim {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(78deg, var(--card) 30%, rgba(0, 0, 0, 0) 78%);
-}
-
 .front .content {
-    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -248,89 +216,11 @@ CSS = """.card {
     color: var(--ink2);
 }
 
-/* Shown instead of the bg/scrim stack when the card has no Image
-   (design_handoff_image_placeholder) — same footprint as .bg-subject so layout doesn't
-   shift once a real image is added later. */
-.front .bg-empty {
-    position: absolute;
-    top: 2mm;
-    right: 1mm;
-    bottom: 1mm;
-    width: 44%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 1.5mm;
-    opacity: .55;
-}
-.front .bg-empty .mark {
-    width: 9mm;
-    height: 9mm;
-    border-radius: 50%;
-    border: 1px dashed var(--line);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    font-size: 12pt;
-    color: var(--ink3);
-}
-.front .bg-empty .cap {
-    font-family: "IBM Plex Mono", ui-monospace, monospace;
-    font-size: 6pt;
-    letter-spacing: .14em;
-    text-transform: uppercase;
-    color: var(--ink3);
-}
-
 /* ---------- back ---------- */
 
 .back { padding: 4mm 4.5mm 3.5mm; display: flex; flex-direction: column; gap: 2.5mm; }
 
-.back .bg-back {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 32%;
-}
-.back .bg-back img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    object-position: bottom right;
-    opacity: .1;
-    -webkit-mask-image: radial-gradient(ellipse 80% 85% at 60% 55%, #000 46%, transparent 86%);
-    mask-image: radial-gradient(ellipse 80% 85% at 60% 55%, #000 46%, transparent 86%);
-}
-
-/* Shown instead of .bg-back when the card has no Image (design_handoff_image_placeholder). */
-.back .bg-back-empty {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 32%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: .55;
-}
-.back .bg-back-empty .mark {
-    width: 6mm;
-    height: 6mm;
-    border-radius: 50%;
-    border: 1px dashed var(--line);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    font-size: 8pt;
-    color: var(--ink3);
-}
-
-.back .header { position: relative; display: flex; gap: 3mm; align-items: center; }
+.back .header { display: flex; gap: 3mm; align-items: center; }
 .back .header-left { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1mm; }
 .back .baseline { display: flex; align-items: baseline; gap: 2mm; }
 .back .word { font-size: 12pt; font-weight: 600; letter-spacing: -.01em; }
@@ -371,18 +261,33 @@ CSS = """.card {
     max-width: 34mm;
 }
 
-.back .divider { position: relative; height: 1px; background: var(--line); }
+.back .divider { height: 1px; background: var(--line); }
 
-.back .body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.back .body { flex: 1; min-height: 0; overflow: hidden; display: flex; gap: 3mm; }
+.back .panels { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .back .panel {
     display: none;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     flex-direction: column;
     padding-left: 2.5mm;
     border-left: 2px solid var(--line);
 }
 .back .panel.active { display: flex; }
+
+/* Image lives only here, on the answer side: a photo on the question turns recall into
+   recognition. Same masked cut-out treatment the front used to have, so a letterboxed
+   (aspect-preserving resize) picture doesn't show hard edges. */
+.back .image { flex: none; width: 34%; }
+.back .image img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    -webkit-mask-image: radial-gradient(ellipse 80% 80% at 50% 50%, #000 55%, transparent 92%);
+    mask-image: radial-gradient(ellipse 80% 80% at 50% 50%, #000 55%, transparent 92%);
+}
 
 .back .example-pair { display: flex; flex-direction: column; gap: 1mm; }
 .back .ex { font-size: 8.5pt; line-height: 1.32; text-wrap: pretty; }
@@ -397,7 +302,6 @@ CSS = """.card {
 .back .form-cell .fv { color: var(--ink); }
 
 .back .footer {
-    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -463,7 +367,7 @@ def _validate_fields(fields: list[NoteFieldDef]) -> None:
         "front_title",
         "front_sub",
         "front_audio",
-        "front_image",
+        "image",
         "pos",
         "translation",
         "level",
@@ -513,37 +417,10 @@ def _guard(field: NoteFieldDef, inner: str) -> str:
     return f"{{{{#{field.name}}}}}{inner}{{{{/{field.name}}}}}" if field.optional else inner
 
 
-def _guard_with_fallback(field: NoteFieldDef, present: str, absent: str) -> str:
-    """Как _guard, но с явной альтернативой на случай пустого поля — Anki поддерживает
-    инвертированную секцию {{^Field}}...{{/Field}} (рендерится, только если поле пустое)."""
-    return (
-        f"{{{{#{field.name}}}}}{present}{{{{/{field.name}}}}}"
-        f"{{{{^{field.name}}}}}{absent}{{{{/{field.name}}}}}"
-    )
-
-
 def front_template() -> str:
-    """HTML фронта: фоновый стек фото (ambient blur + subject + scrim), поверх —
-    top-row (POS pill + audio) и word-block (Word + Pronunciation), прижатый вниз."""
+    """HTML фронта: top-row (POS pill + audio) и word-block (Word + Pronunciation),
+    прижатый вниз. Image на фронт не попадает — только на бэк."""
     by_slot: dict[str, NoteFieldDef] = {f.slot: f for f in _active_fields()}
-    parts: list[str] = []
-
-    image = by_slot.get("front_image")
-    if image is not None:
-        img = f"{{{{{image.name}}}}}"
-        present = (
-            f'<div class="{image.css_class or "bg"}">'
-            f'<div class="bg-ambient">{img}</div><div class="bg-subject">{img}</div></div>'
-            f'<div class="scrim"></div>'
-        )
-        if image.optional:
-            absent = (
-                '<div class="bg-empty"><div class="mark">?</div>'
-                '<div class="cap">no image</div></div>'
-            )
-            parts.append(_guard_with_fallback(image, present, absent))
-        else:
-            parts.append(present)
 
     top_row: list[str] = []
     pos = by_slot.get("pos")
@@ -572,9 +449,8 @@ def front_template() -> str:
         f'    <div class="word-block">{"".join(word_block)}</div>\n'
         "  </div>"
     )
-    parts.append(content)
 
-    return '<div class="shell front">\n  ' + "\n  ".join(parts) + "\n</div>"
+    return '<div class="shell front">\n  ' + content + "\n</div>"
 
 
 def _build_header(by_slot: dict[str, NoteFieldDef]) -> str:
@@ -690,35 +566,28 @@ def _build_footer(
 
 def _build_back_template() -> str:
     """Динамически генерирует BACK_TEMPLATE: header (recap word/pronunciation +
-    pos/level/audio pills + translation) → divider → tabbed body (examples/forms,
-    переключаются _TAB_SCRIPT) → footer (topic + switcher + id)."""
+    pos/level/audio pills + translation) → divider → body (табы examples/forms,
+    переключаются _TAB_SCRIPT, + колонка Image справа) → footer (topic + switcher + id)."""
     fields = _active_fields()
     by_slot: dict[str, NoteFieldDef] = {f.slot: f for f in fields}
 
-    parts: list[str] = []
+    parts: list[str] = [_build_header(by_slot), '<div class="divider"></div>']
 
-    image = by_slot.get("front_image")
-    if image is not None:
-        img = f"{{{{{image.name}}}}}"
-        present = f'<div class="bg-back">{img}</div>'
-        if image.optional:
-            absent = '<div class="bg-back-empty"><div class="mark">?</div></div>'
-            parts.append(_guard_with_fallback(image, present, absent))
-        else:
-            parts.append(present)
-
-    parts.append(_build_header(by_slot))
-    parts.append('<div class="divider"></div>')
-
-    body_parts: list[str] = []
+    panels: list[str] = []
     example_field = forms_field = None
     for idx, field in enumerate(fields):
         if field.slot == "example" and not field.nest_in_previous:
-            body_parts.append(_build_example_panel(fields, idx, field))
+            panels.append(_build_example_panel(fields, idx, field))
             example_field = field
         elif field.slot == "forms":
-            body_parts.append(_build_forms_panel(field))
+            panels.append(_build_forms_panel(field))
             forms_field = field
+    body_parts = ['<div class="panels">\n      ' + "\n      ".join(panels) + "\n    </div>"]
+
+    image = by_slot.get("image")
+    if image is not None:
+        css_class = image.css_class or image.name.lower()
+        body_parts.append(_guard(image, f'<div class="{css_class}">{{{{{image.name}}}}}</div>'))
     parts.append('<div class="body">\n    ' + "\n    ".join(body_parts) + "\n  </div>")
 
     parts.append(_build_footer(by_slot, example_field, forms_field))

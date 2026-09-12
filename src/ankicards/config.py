@@ -177,7 +177,7 @@ NoteFieldSlot = Literal[
     "front_title",
     "front_sub",
     "front_audio",
-    "front_image",
+    "image",
     "pos",
     "translation",
     "example",
@@ -190,9 +190,10 @@ NoteFieldSlot = Literal[
 
 class NoteFieldDef(BaseModel):
     """Одно поле Anki Note Type: источник данных (FIELD_RESOLVERS в anki/notetype.py)
-    и место в шаблоне карточки (slot). front_title/front_sub/pos/front_audio/front_image
+    и место в шаблоне карточки (slot). front_title/front_sub/pos/front_audio
     рендерятся и на фронте, и в шапке бэка — оба билдера шаблона читают их по слоту
-    напрямую (front_template()/_build_header() в anki/notetype.py)."""
+    напрямую (front_template()/_build_header() в anki/notetype.py). image — только
+    на бэке (колонка рядом с examples/forms)."""
 
     name: str
     source: str

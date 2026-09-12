@@ -561,7 +561,8 @@ curl -X POST http://<n8n-host>:5678/webhook/ankicards-notify -H 'Content-Type: a
 источник данных через `source` (реестр `FIELD_RESOLVERS` в `anki/notetype.py`) и
 задаёт своё место на карточке через `slot`:
 
-- `front_title` / `front_audio` / `front_image` — фронт карточки (максимум одно поле на слот)
+- `front_title` / `front_sub` / `front_audio` — фронт карточки (максимум одно поле на слот)
+- `image` — только бэк, колонка справа от examples/forms (на фронте картинки нет намеренно: она подменяет recall на recognition)
 - `section` — подписанный блок на бэке (порядок = порядок полей в списке)
 - `tag` — пилюля в блоке тегов на бэке
 - `hidden` — не рендерится нигде (например `ID`, для поиска/дедупликации)

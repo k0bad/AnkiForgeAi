@@ -265,51 +265,39 @@ def test_front_template_uses_custom_css_class(patch_custom_fields) -> None:
 # ───────────── front/back structure ─────────────
 
 
-def test_front_image_background_stack_is_guarded(patch_language) -> None:
-    """Регрессия: Image должен быть optional, иначе фон рендерится даже без картинки."""
+def test_front_never_renders_image(patch_language) -> None:
+    """Картинка на вопросе подменяет recall на recognition — на фронте её быть не должно,
+    даже под guard'ом."""
     patch_language(language="nb")
     front = notetype.front_template()
-    assert "{{#Image}}" in front
-    assert "{{/Image}}" in front
-    assert '<div class="bg-ambient">{{Image}}</div>' in front
-    assert '<div class="bg-subject">{{Image}}</div>' in front
+    assert "{{Image}}" not in front
+    assert "{{#Image}}" not in front
 
 
-def test_back_image_layer_is_guarded(patch_language) -> None:
+def test_back_image_column_is_guarded_inside_body(patch_language) -> None:
+    """Регрессия: Image должен быть optional, иначе пустая колонка отъедает место у
+    панелей на каждой карточке без картинки (все не-существительные)."""
     patch_language(language="nb")
     back = notetype._build_back_template()
-    assert '{{#Image}}<div class="bg-back">{{Image}}</div>{{/Image}}' in back
+    assert '{{#Image}}<div class="image">{{Image}}</div>{{/Image}}' in back
+    assert "{{^Image}}" not in back
+    body_start = back.index('<div class="body">')
+    footer_start = back.index('<div class="footer">')
+    assert body_start < back.index('<div class="image">') < footer_start
 
 
-def test_front_image_placeholder_shown_when_no_image(patch_language) -> None:
-    """design_handoff_image_placeholder: вместо пустого места — заглушка с "?", когда у
-    карточки нет картинки (любая причина, не только неудачный поиск)."""
-    patch_language(language="nb")
-    front = notetype.front_template()
-    assert "{{^Image}}" in front
-    assert '<div class="bg-empty">' in front
-    assert '<div class="mark">?</div>' in front
-    assert '<div class="cap">no image</div>' in front
-
-
-def test_back_image_placeholder_shown_when_no_image(patch_language) -> None:
-    patch_language(language="nb")
-    back = notetype._build_back_template()
-    assert '{{^Image}}<div class="bg-back-empty"><div class="mark">?</div></div>{{/Image}}' in back
-
-
-def test_image_placeholder_omitted_when_image_field_not_optional(patch_custom_fields) -> None:
+def test_back_image_column_unguarded_when_image_field_not_optional(patch_custom_fields) -> None:
     """Если Image объявлен без optional=True, схема считает поле всегда заполненным —
-    fallback-ветка ({{^Image}}) не нужна и не добавляется."""
+    guard не нужен и не добавляется."""
     patch_custom_fields(
         [
             NoteFieldDef(name="Word", source="word", slot="front_title"),
-            NoteFieldDef(name="Image", source="image_html", slot="front_image", css_class="bg"),
+            NoteFieldDef(name="Image", source="image_html", slot="image"),
         ]
     )
-    front = notetype.front_template()
-    assert "{{^Image}}" not in front
-    assert "bg-empty" not in front
+    back = notetype._build_back_template()
+    assert '<div class="image">{{Image}}</div>' in back
+    assert "{{#Image}}" not in back
 
 
 def test_header_recaps_word_pronunciation_pos_level_audio(patch_language) -> None:
