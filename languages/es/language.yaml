@@ -1,6 +1,8 @@
 code: es
 name: Spanish
 article: true
+# Учебник пишет «el perro», словарь — «perro»: дедуп срезает эти токены перед словом
+lemma_prefixes: [el, la, los, las]
 
 pos_labels:
   noun: sustantivo

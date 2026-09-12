@@ -68,6 +68,7 @@ Select the active language with `language: <code>` in `config.yaml`, or pick it 
 code: xx              # ISO 639-1
 name: Language Name
 article: true         # whether nouns have articles
+lemma_prefixes: [le, la]  # textbook-only prefixes (articles, infinitive marker) dedupe strips
 pos_labels:           # POS → target language name
   noun: ...
   verb: ...

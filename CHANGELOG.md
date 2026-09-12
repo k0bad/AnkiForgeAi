@@ -68,6 +68,15 @@ All notable changes to AnkiForgeAI will be documented in this file.
   review. Re-accepting a card neither duplicates the tag nor rewrites the first date.
 
 ### Changed
+- Dedupe now strips indefinite articles as well as the infinitive marker before
+  comparing words, and the list lives in the language profile (`lemma_prefixes` in
+  `languages/{code}/language.yaml`; `nb`: `å en ei et ei/en`). A textbook word list
+  writes `ei/en seng`, `et egg`, `en kafé`; the picture dictionary already in the base
+  has `seng`, `egg`, `kafé` — and only `å ` was being cut, so every such noun sailed
+  through as new and had to be caught by hand in review (31 of them in one 458-row
+  import). Only a leading token followed by something else is cut, so the numeral `en`
+  stays `en`. Profiles for `de`/`en`/`es` get their articles too (`der die das`,
+  `to a an the`, `el la los las`); a profile without the key compares literally.
 - The card image now appears only on the back. On the front it turned recall into
   recognition: the photo was understood at a glance and the word itself never got
   retrieved. The front keeps word/POS/audio; on the back the image is a real column

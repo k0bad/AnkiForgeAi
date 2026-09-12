@@ -1,6 +1,8 @@
 code: en
 name: English
 article: false
+# Учебник пишет «to run», «a dog», словарь — «run», «dog»: дедуп срезает эти токены
+lemma_prefixes: [to, a, an, the]
 
 pos_labels:
   noun: noun

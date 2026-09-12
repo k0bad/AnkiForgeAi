@@ -115,6 +115,8 @@ Code Agent Skill в том же репозитории. Второе не упа
 │     └─ Card(status=pending, word, pos, translation)             │
 │                                                                 │
 │  2. DEDUPE (check_card + judge_review)                          │
+│     ├─ _normalize: lower + срезать lemma_prefixes профиля       │
+│     │   («å spise» ≡ «spise», «ei/en seng» ≡ «seng»)            │
 │     ├─ _exact_match → merge (score=100)                         │
 │     ├─ _fuzzy_matches(threshold=cfg.dedupe.fuzzy_threshold_auto)│
 │     │   ├─ score >= fuzzy_threshold_review → review             │
@@ -255,6 +257,10 @@ anki_cache (note_id, word, fields JSON, tags JSON, synced_at)
 code: xx                     # ISO 639-1 код (fr, es, it, ja, …)
 name: Language Name          # название на английском
 article: true                # true если есть артикли (der/die/das, le/la)
+lemma_prefixes: [le, la, les]  # что учебник ставит перед словарной формой, а словарь — нет
+                             # (артикли, показатель инфинитива: nb — [å, en, ei, et, ei/en]).
+                             # dedupe.py срезает такой первый токен, чтобы «le chien» из
+                             # списка слов совпал с «chien» в базе; одиночное «le» не трогается
 
 pos_labels:                  # POS → название на ЦЕЛЕВОМ языке (для Anki-фронта)
   noun: ...

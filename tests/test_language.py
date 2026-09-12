@@ -15,6 +15,9 @@ def test_load_norwegian_language():
     assert lang.tts["voice_female"] == "nb-NO-PernilleNeural"
     assert lang.anki.deck_name == "Norsk"
     assert lang.back_labels["translation"] == "Перевод"
+    # Показатель инфинитива и артикли учебника — то, что dedupe.py срезает перед словом
+    assert "å" in lang.lemma_prefixes
+    assert "ei/en" in lang.lemma_prefixes
 
 
 def test_load_german_language():

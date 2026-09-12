@@ -1,6 +1,11 @@
 """Дедупликация: проверка кандидата против локальной БД и кэша Anki.
 
 Алгоритм (по убыванию строгости):
+0. Нормализация обеих сторон: lower, схлопнуть пробелы, срезать ведущий
+   служебный токен из languages/{code}/language.yaml → lemma_prefixes
+   (показатель инфинитива, неопределённые артикли): «å spise» ≡ «spise»,
+   «ei/en seng» ≡ «seng». Учебники пишут слово с ними, словари — без, и без
+   этой нормализации один и тот же «kafé» приходил в базу дважды.
 1. Точное совпадение по `word` → decision=merge.
 2. rapidfuzz fuzzy match на word:
    - score >= fuzzy_threshold_review (85)  → decision=review
@@ -20,9 +25,11 @@ LLM, дубликат ли это на самом деле, чтобы не от
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from rapidfuzz import fuzz, process
 
-from .config import Config
+from .config import Config, get_language
 from .db import Database
 from .llm import call_text, load_prompt
 from .log import get_logger
@@ -31,12 +38,17 @@ from .models import Card, Decision, DuplicateMatch
 logger = get_logger(__name__)
 
 
-def _normalize(word: str) -> str:
-    """Нормализация: lower + trim + collapse whitespace + strip 'å '-префикса глагола."""
-    normalized = " ".join(word.lower().split())
-    if normalized.startswith("å "):
-        normalized = normalized[2:]
-    return normalized
+def _normalize(word: str, prefixes: Collection[str] = ()) -> str:
+    """lower + trim + схлопнуть пробелы + срезать ведущий токен из prefixes.
+
+    Срезается ровно один токен и только если за ним что-то осталось: «en kafé» →
+    «kafé», но одиночное «en» (числительное) остаётся «en». prefixes приходят из
+    языкового профиля (lemma_prefixes), сравнение без учёта регистра.
+    """
+    tokens = word.lower().split()
+    if len(tokens) > 1 and tokens[0] in {p.lower() for p in prefixes}:
+        tokens = tokens[1:]
+    return " ".join(tokens)
 
 
 def check_card(card: Card, db: Database, cfg: Config) -> Decision:
@@ -54,7 +66,8 @@ def check_card(card: Card, db: Database, cfg: Config) -> Decision:
     if not candidates:
         return Decision(decision="new")
 
-    exact_id = _exact_match(card.word, candidates)
+    prefixes = get_language(card.language).lemma_prefixes
+    exact_id = _exact_match(card.word, candidates, prefixes)
     if exact_id is not None:
         existing_word = next(w for cid, w in candidates if cid == exact_id)
         return Decision(
@@ -73,7 +86,7 @@ def check_card(card: Card, db: Database, cfg: Config) -> Decision:
     review_threshold = cfg.dedupe.fuzzy_threshold_review
     auto_threshold = cfg.dedupe.fuzzy_threshold_auto
 
-    matches = _fuzzy_matches(card.word, candidates, threshold=auto_threshold)
+    matches = _fuzzy_matches(card.word, candidates, threshold=auto_threshold, prefixes=prefixes)
     if not matches:
         return Decision(decision="new")
 
@@ -91,11 +104,13 @@ def check_card(card: Card, db: Database, cfg: Config) -> Decision:
     )
 
 
-def _exact_match(word: str, candidates: list[tuple[str, str]]) -> str | None:
+def _exact_match(
+    word: str, candidates: list[tuple[str, str]], prefixes: Collection[str] = ()
+) -> str | None:
     """Найти точное совпадение по слову (case-insensitive, normalized)."""
-    needle = _normalize(word)
+    needle = _normalize(word, prefixes)
     for cid, existing in candidates:
-        if _normalize(existing) == needle:
+        if _normalize(existing, prefixes) == needle:
             return cid
     return None
 
@@ -105,12 +120,13 @@ def _fuzzy_matches(
     candidates: list[tuple[str, str]],
     threshold: float,
     limit: int = 5,
+    prefixes: Collection[str] = (),
 ) -> list[DuplicateMatch]:
     """Найти fuzzy-совпадения через rapidfuzz."""
     if not candidates:
         return []
-    needle = _normalize(word)
-    choices = {cid: _normalize(w) for cid, w in candidates}
+    needle = _normalize(word, prefixes)
+    choices = {cid: _normalize(w, prefixes) for cid, w in candidates}
     results = process.extract(
         needle,
         choices,

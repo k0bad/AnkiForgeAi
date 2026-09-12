@@ -75,9 +75,29 @@ def test_exact_match_case_insensitive() -> None:
     assert result == "id1"
 
 
+NB_PREFIXES = ("å", "en", "ei", "et", "ei/en")
+
+
 def test_exact_match_strips_verb_particle() -> None:
-    result = _exact_match("å gå", [("id1", "gå"), ("id2", "spise")])
+    result = _exact_match("å gå", [("id1", "gå"), ("id2", "spise")], NB_PREFIXES)
     assert result == "id1"
+
+
+def test_exact_match_strips_article_either_side() -> None:
+    """Учебник даёт «ei/en seng», база хранит «seng» — и наоборот."""
+    assert _exact_match("ei/en seng", [("id1", "seng")], NB_PREFIXES) == "id1"
+    assert _exact_match("seng", [("id1", "Et hus"), ("id2", "En seng")], NB_PREFIXES) == "id2"
+
+
+def test_exact_match_keeps_bare_prefix_word() -> None:
+    """Одиночное «en» — числительное, а не артикль перед пустотой."""
+    assert _exact_match("en", [("id1", "en"), ("id2", "et")], NB_PREFIXES) == "id1"
+    assert _exact_match("en", [("id1", "en kafé")], NB_PREFIXES) is None
+
+
+def test_exact_match_without_prefixes_is_literal() -> None:
+    """Профиль без lemma_prefixes (или язык без артиклей) — ничего не срезаем."""
+    assert _exact_match("å gå", [("id1", "gå")]) is None
 
 
 def test_exact_match_none_when_no_match() -> None:
@@ -94,6 +114,17 @@ def test_exact_match_returns_merge(db: Database, cfg: Config) -> None:
     assert decision.decision == "merge"
     assert decision.matches[0].existing_card_id == str(existing.id)
     assert decision.matches[0].score == 100.0
+
+
+def test_article_prefixed_word_merges_with_bare_headword(db: Database, cfg: Config) -> None:
+    """check_card берёт lemma_prefixes из профиля card.language (nb: å/en/ei/et/ei/en)."""
+    existing = _card("seng")
+    db.insert_card(existing)
+
+    decision = check_card(_card("ei/en seng"), db, cfg)
+
+    assert decision.decision == "merge"
+    assert decision.matches[0].existing_card_id == str(existing.id)
 
 
 def test_fuzzy_above_threshold_returns_review(db: Database, cfg: Config) -> None:
