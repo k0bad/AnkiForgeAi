@@ -64,12 +64,13 @@ from .config import (
     shadowed_cwd_config,
     with_language,
 )
-from .db import Database, DatabaseNotFoundError, IdMigrationRequiredError
+from .db import CorruptCardError, Database, DatabaseNotFoundError, IdMigrationRequiredError
 from .doctor import (
     count_images_failed_no_result,
     count_images_found,
     count_images_skipped_not_noun,
     find_inconsistencies,
+    find_malformed_dates,
 )
 from .enrich import backfill
 from .enrich import topics as topics_stage
@@ -1030,14 +1031,23 @@ def doctor(
         None, "--language", "-l", help="Проверить только этот язык (по умолчанию — все вместе)"
     ),
 ) -> None:
-    """Сверить approved/pushed карточки с включёнными enrich/images тумблерами (issue #9).
+    """Сверить approved/pushed карточки с включёнными enrich/images тумблерами (issue #9)
+    и найти карточки любого статуса с date_added не в виде YYYY-MM-DD (issue #82).
 
     Без --language — сводная проверка по всем языкам (см. stats — тот же issue #63 резон)."""
     cfg = _cfg(language)
     db = _open_db(cfg)
 
-    cards = db.get_by_status(Status.APPROVED, language) + db.get_by_status(Status.PUSHED, language)
-    problems = find_inconsistencies(cards, cfg)
+    try:
+        cards = db.get_by_status(Status.APPROVED, language) + db.get_by_status(
+            Status.PUSHED, language
+        )
+    except CorruptCardError as e:
+        # Строку не превратить в Card — остальные проверки без карточек не сделать,
+        # но назвать виноватую можно и без трейсбека.
+        console.print(f"[red]✗[/] {e}")
+        raise typer.Exit(code=1) from e
+    problems = find_malformed_dates(db, language) + find_inconsistencies(cards, cfg)
 
     # Сводка по картинкам (issue #73) — справочные числа, не Inconsistency и не
     # влияют на exit code: failed_no_result дублирует check="images.enabled" из

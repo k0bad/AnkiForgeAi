@@ -20,7 +20,7 @@ ankiforgeai push                                          # отправка в 
 ankiforgeai sync                                          # синхронизация Anki → кэш
 ankiforgeai stats                                         # статистика
 ankiforgeai duplicates                                   # повторы слова внутри базы (только чтение)
-ankiforgeai doctor                                        # сверка enrich/images-тумблеров с данными карточек
+ankiforgeai doctor                                        # сверка enrich/images-тумблеров с данными карточек + date_added не YYYY-MM-DD
 ankiforgeai delete <id> [<id> ...]                        # безвозвратное удаление, номер освобождается
 ankiforgeai migrate-ids                                   # разовая миграция UUID → последовательные ID
 
@@ -51,7 +51,8 @@ src/ankicards/
 ├── llm.py             # LLM-клиент (OpenRouter/Anthropic), load_prompt()
 ├── dedupe.py          # Exact + fuzzy совпадения (rapidfuzz)
 ├── duplicates.py      # find_duplicates() — повторы слова внутри базы, merge vs homonym
-├── doctor.py          # find_inconsistencies() — enrich/images тумблеры vs данные карточек
+├── doctor.py          # find_inconsistencies() — enrich/images тумблеры vs данные карточек;
+│                      #   find_malformed_dates() — date_added не YYYY-MM-DD (issue #82)
 ├── migrate_ids.py      # разовая миграция card.id UUID → последовательные int (ankiforgeai migrate-ids)
 ├── setup_wizard.py     # интерактивный мастер `ankiforgeai setup` → пишет config.yaml
 ├── log.py             # structlog (JSON + human)
@@ -436,7 +437,11 @@ CREATE TABLE cards (
     audio           TEXT,                    -- имя файла (не путь!) напр. {id}_{lang}.mp3
     tags            TEXT,                    -- JSON list: ["topic::mat", "level::a2"]
     status          TEXT NOT NULL DEFAULT 'pending',  -- pending/review/approved/pushed/skipped/suspended
-    date_added      TEXT NOT NULL,           -- ISO date
+    date_added      TEXT NOT NULL            -- строго YYYY-MM-DD (issue #82)
+                    CHECK (date_added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                                              -- CHECK есть только у баз, созданных после #82:
+                                              -- старые не пересобираются, их плохие строки
+                                              -- показывает `doctor`
     anki_note_id    INTEGER                  -- ID заметки в Anki (заполняется после push)
 );
 
