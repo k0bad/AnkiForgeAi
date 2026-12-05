@@ -5,6 +5,15 @@ All notable changes to AnkiForgeAI will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Agent Skill in `skills/ankiforgeai/`: a self-contained way to make cards without the CLI,
+  a database or an LLM key. The agent running the skill (Claude Code, Codex, Cursor, …)
+  writes the cards itself, and `scripts/build_deck.py` turns them into an `.apkg` deck with
+  the CLI's card design, optionally with edge-tts audio and a direct import through
+  AnkiConnect. Install with `npx skills add k0bad/AnkiForgeAi` or, in Claude Code,
+  `/plugin marketplace add k0bad/AnkiForgeAi` (`.claude-plugin/marketplace.json`).
+  Installers copy only the skill folder, so it carries generated copies of the language
+  profiles, prompts and note type; `scripts/export_skill_assets.py` regenerates them and
+  `tests/test_skill_assets.py` fails CI while they are stale. `genanki` joins the `dev` extra.
 - `ANKIFORGEAI_ROOT` environment variable pins the project root — where `config.yaml`,
   `.env`, `data/` and `media/` are looked up — ahead of the old inference. That inference
   took the checkout the package was imported from, not the directory the command ran in,

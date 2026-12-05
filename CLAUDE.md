@@ -139,6 +139,25 @@ never overwrites or removes, since the note may have been edited in Anki (princi
 | `media/images.py` | Provider from `images.provider` (unsplash/pexels/pixabay/openverse) → `{card.id}.jpg` in `media/images/` (nouns only) |
 | `duplicates.py` | Read-only scan of the base against itself: groups cards by normalised word per language (reuses `dedupe._normalize` + `lemma_prefixes`), classifies merge candidate vs likely homonym |
 | `review/html_report.py` | Самодостаточная HTML-страница ревью: фото и mp3 вшиты как data: URI, на выходе — готовые `review skip/accept` для терминала |
+
+## Public agent skill (`skills/ankiforgeai/`)
+
+A second, self-contained way to make cards, published for other people (`npx skills add
+k0bad/AnkiForgeAi`, Claude Code `/plugin` via `.claude-plugin/marketplace.json`). Not the
+same thing as `.claude/skills/ankiforgeai/`, which drives this checkout's CLI and is marked
+`metadata.internal: true`. In the public skill the agent writes the cards JSON itself and
+`skills/ankiforgeai/scripts/build_deck.py` (stdlib + genanki, no `ankicards` import) builds
+the `.apkg`. Installers copy only the skill folder, so:
+
+- `assets/languages/*.json` and `reference/prompts/` are **generated** from `languages/`,
+  `prompts/` and `anki/notetype.py` by `scripts/export_skill_assets.py`. Never edit them by
+  hand; after changing a source, rerun the script. `tests/test_skill_assets.py` fails while
+  they are stale.
+- `build_deck.py` re-implements `card_to_anki_fields`; `tests/test_skill_build_deck.py`
+  compares the two for every language, so a change to a resolver in `notetype.py` needs the
+  same change in the script.
+- Note type and deck ids are hashes of their names, and note guids come from the card's
+  `id` (else language + word + pos), so re-importing a deck updates notes in place.
 | `review/interactive.py` | rich + questionary terminal UI; `accept` batches enrich/media via `pipeline.enrich_and_generate_media()` at session end |
 
 ## Principles

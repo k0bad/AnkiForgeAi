@@ -69,6 +69,9 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
     "types-PyYAML>=6.0",
+    # The agent skill's deck builder (skills/ankiforgeai/scripts/build_deck.py) and its tests;
+    # not a runtime dependency of the CLI.
+    "genanki>=0.13.1",
 ]
 
 [project.scripts]

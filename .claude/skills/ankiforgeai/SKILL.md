@@ -1,6 +1,10 @@
 ---
 name: ankiforgeai
 description: Drive the ankiforgeai CLI (vocabulary ingest → dedupe → review → push to Anki) in this repo without a human terminal. Use whenever the user asks to add/generate vocabulary words, check pending/review cards, accept/reject/edit cards, push to Anki, update already-pushed notes, or check pipeline status — including Russian requests like "сгенерируй слов", "покажи что на ревью", "запушь в анки", "обнови карточки в анки", "прими карточку X".
+metadata:
+  # Drives this checkout's CLI, so it is useless outside the repo. Keeps `npx skills add`
+  # and the skill catalogs from offering it next to the public skill in skills/ankiforgeai/.
+  internal: true
 ---
 
 # ankiforgeai CLI
