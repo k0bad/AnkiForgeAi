@@ -37,10 +37,21 @@ ankiforgeai enrich examples        # догон примера с перевод
                            # продолжает с того же места. --chunk N (размер батча),
                            # --limit N (пробный прогон), --status, --dry-run.
                            # Статус карточки не меняют — это дозаполнение полей
+                           # (для уже отправленных: --status pushed, потом update)
 ankiforgeai push            # итог делит не отправленное на «в колоде уже есть заметка с таким Word»
                             # (омонимы, #84; audit-действие push_duplicate) и прочие ошибки (push_failed);
                             # --json: + duplicates / failures. Карточки остаются approved
-ankiforgeai sync
+ankiforgeai update          # дописать в уже отправленные заметки то, что появилось в
+                            # базе после push (enrich по pushed-карточкам). Пишет только
+                            # пустые в заметке поля (непустое не трогает — его могли
+                            # поправить в Anki) и недостающие теги (addTags, ничего не
+                            # снимает). Тема, расходящаяся с базой (`topic::` тег или
+                            # поле Topic), только в отчёт. Аудио/фото заливает как push
+                            # и пишет имя, которое вернул Anki; нет файла — поле пустое,
+                            # в отчёт. Пропавшие из Anki заметки — в отчёт. Статус не
+                            # меняет, audit_log `anki_update` на карточку.
+                            # --dry-run, --limit N (заметок с изменениями), --json
+ankiforgeai sync            # только Anki → база (anki_cache), в Anki не пишет
 ankiforgeai stats           # also prints the DB path (`db_path` in --json)
 ankiforgeai doctor          # consistency check: enrich/images config toggles vs actual card data;
                             # also flags cards of any status whose date_added isn't YYYY-MM-DD
@@ -91,9 +102,17 @@ Media (edge-tts / image provider) → Card + audio, image (filenames only)
 DB save                       → status=approved
    ↓
 Push → AnkiConnect addNote    → status=pushed, anki_note_id filled
+   ↓  (later: enrich on pushed cards fills more fields in SQLite only)
+Update → notesInfo + multi    → empty note fields / missing tags filled; status unchanged
 ```
 
 Review can interrupt at any stage — user sees pending/review cards and accepts/edits/rejects.
+
+`push` creates a note once and never revisits it. `sync` goes the other way only
+(Anki → `anki_cache` + detection of notes deleted in Anki) and never writes to Anki.
+So anything an `enrich` command fills in for an already-pushed card stays in SQLite
+until `update` carries it over — and `update` only adds (empty fields, missing tags),
+never overwrites or removes, since the note may have been edited in Anki (principle 1).
 
 ## Implementation status
 
@@ -109,6 +128,7 @@ Review can interrupt at any stage — user sees pending/review cards and accepts
 | `pipeline.py` | Orchestrator `run_ingest_pipeline()` and `push_approved()`; shared `enrich_and_generate_media()` also used by `review/interactive.py` accept path |
 | `dedupe.py` | `check_card()` → fuzzy match via rapidfuzz; `judge_review()` → LLM adjudicates ambiguous matches; thresholds in `config.yaml` |
 | `anki/connect.py` | Async HTTP client for AnkiConnect API (port 8765) |
+| `anki/update.py` | `ankiforgeai update`: SQLite → existing Anki notes. `plan_note_update()` compares a card with its `notesInfo` (empty-field rule mirrors Anki's own `field_is_empty`), then one `multi` per chunk for `updateNoteFields`/`addTags` |
 | `anki/notetype.py` | LanguageCard note type definition: 12 fields, HTML/CSS templates |
 | `ingest/topic.py` | Calls Claude with `prompts/topic_words.md` → `list[Card]` |
 | `enrich/grammar.py` | Calls Claude with `prompts/grammar_forms.md` → populates `card.forms` |
@@ -145,7 +165,7 @@ Case 2 ties the data to the *source*, not to cwd: under `PYTHONPATH=<worktree>/s
 Only `ankiforgeai init` creates a missing SQLite base (`setup` gets it through `init`). Every other command stops with exit 1, naming the path and pointing at `init` — `cli._open_db` opens with `Database(path, create=False)`, which raises `DatabaseNotFoundError` without touching the disk. A base silently created at the wrong path used to look like "0 cards". `Database()` itself still defaults to `create=True`, so tests and `scripts/` opening a temporary or fresh base need nothing extra. `stats` and `doctor` print the DB path (`db_path` in their `--json`), and so does every `--dry-run`.
 
 Key settings to know:
-- `language: nb` — active language profile, must match a `languages/{code}/` directory. Every data-touching command (`ingest`, `review`, `push`, `sync`, `delete`, `stats`, `doctor`, `init`) also takes a per-invocation `--language`/`-l` override (issue #63) — cards, dedupe, review listings, and Anki push/sync are all scoped by language (via `Card.language` and a `language` column on `cards`/`anki_cache`), so `nb` and `de` vocab can coexist in one local DB without cross-contaminating dedupe or accidentally pushing the wrong language. `stats`/`doctor` default to a combined all-languages view when `--language` is omitted; everything else defaults to `cfg.language`. No single command fans out to multiple languages at once yet (`ingest topic ... --languages nb,de`) — still one language per invocation, just without hand-editing `config.yaml` between runs.
+- `language: nb` — active language profile, must match a `languages/{code}/` directory. Every data-touching command (`ingest`, `review`, `enrich`, `push`, `update`, `sync`, `delete`, `stats`, `doctor`, `init`) also takes a per-invocation `--language`/`-l` override (issue #63) — cards, dedupe, review listings, and Anki push/sync are all scoped by language (via `Card.language` and a `language` column on `cards`/`anki_cache`), so `nb` and `de` vocab can coexist in one local DB without cross-contaminating dedupe or accidentally pushing the wrong language. `stats`/`doctor` default to a combined all-languages view when `--language` is omitted; everything else defaults to `cfg.language`. No single command fans out to multiple languages at once yet (`ingest topic ... --languages nb,de`) — still one language per invocation, just without hand-editing `config.yaml` between runs.
 - `ui_language: ru` — back-of-card label language (`ru` or `en`; see `config.EN_BACK_LABELS`)
 - `transcription: practical | ipa` — pronunciation hint style: `practical` (Cyrillic respelling, default) or `ipa` (International Phonetic Alphabet); picks between `languages/{code}/prompts/russian_pronunciation.md` and `ipa_pronunciation.md`
 - `llm.provider` / `llm.model`: default is `openrouter` / `deepseek/deepseek-v4-flash`; set `provider: anthropic` + a `claude-*` model to use Claude via API, or `provider: claude_cli` + a model alias (`sonnet`/`opus`/`haiku`) to use the local `claude` CLI instead — no `.env` key, see `llm.py::_call_claude_cli` and `llm.claude_cli_timeout_seconds`

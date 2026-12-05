@@ -17,7 +17,9 @@ ankiforgeai ingest topic "еда" --count 10 --level A2   # генерация �
 ankiforgeai ingest url https://...                       # извлечение из страницы
 ankiforgeai review                                        # интерактивный ревью (только в TTY)
 ankiforgeai push                                          # отправка в Anki
-ankiforgeai sync                                          # синхронизация Anki → кэш
+ankiforgeai update --dry-run                              # что дописать в уже отправленные заметки
+ankiforgeai update                                        # пустые поля + недостающие теги, без перезаписи
+ankiforgeai sync                                          # синхронизация Anki → кэш (в Anki не пишет)
 ankiforgeai stats                                         # статистика
 ankiforgeai duplicates                                   # повторы слова внутри базы (только чтение)
 ankiforgeai doctor                                        # сверка enrich/images-тумблеров с данными карточек + date_added не YYYY-MM-DD
@@ -70,6 +72,7 @@ src/ankicards/
 ├── anki/
 │   ├── connect.py     # HTTP-клиент к AnkiConnect API
 │   ├── sync.py        # Синхронизация Anki → локальный кэш
+│   ├── update.py      # База → уже отправленные заметки (`ankiforgeai update`)
 │   └── notetype.py    # Note Type, шаблоны, рендеринг — МУЛЬТИЯЗЫЧНЫЙ
 ├── notify/
 │   ├── base.py         # Notifier protocol

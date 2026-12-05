@@ -1,6 +1,6 @@
 ---
 name: ankiforgeai
-description: Drive the ankiforgeai CLI (vocabulary ingest → dedupe → review → push to Anki) in this repo without a human terminal. Use whenever the user asks to add/generate vocabulary words, check pending/review cards, accept/reject/edit cards, push to Anki, or check pipeline status — including Russian requests like "сгенерируй слов", "покажи что на ревью", "запушь в анки", "прими карточку X".
+description: Drive the ankiforgeai CLI (vocabulary ingest → dedupe → review → push to Anki) in this repo without a human terminal. Use whenever the user asks to add/generate vocabulary words, check pending/review cards, accept/reject/edit cards, push to Anki, update already-pushed notes, or check pipeline status — including Russian requests like "сгенерируй слов", "покажи что на ревью", "запушь в анки", "обнови карточки в анки", "прими карточку X".
 ---
 
 # ankiforgeai CLI
@@ -62,7 +62,26 @@ ankiforgeai push --json   # → {"pushed": N, "level_hints": [...],
 # well-reviewed (mature intervals) — each hint means "this level is solid, consider the
 # next one". If non-empty, tell the user in chat which level and what's next.
 
-# 5. Refresh local dedupe cache from Anki (run after manual edits in Anki itself)
+# 5. Carry fields filled after push into the existing Anki notes. `push` never revisits
+#    a note and `enrich ...` keeps card status, so e.g. `enrich topics --status pushed`
+#    only changes SQLite until this runs. Always --dry-run first and show the user.
+ankiforgeai update --dry-run --json   # then without --dry-run; --limit N for a trial run
+# → {"dry_run": bool,
+#    "summary": {"checked", "updated", "fields", "tags", "media", "missing_media",
+#                "topic_mismatch", "missing_notes", "failed"},
+#    "notes": [{"card_id", "note_id", "word", "fields": [names], "tags": [added],
+#               "media": [{"field", "file", "stored"}], "missing_media": [{"field", "file", "kind"}],
+#               "topic_mismatch": {"card", "anki_tags", "anki_field"} | null,
+#               "errors": [...], "written": bool}],
+#    "missing_notes": [{"card_id", "note_id", "word"}]}
+# Only fills fields EMPTY in the note and adds MISSING tags — never overwrites a filled field
+# or removes a tag (the user may have edited the note in Anki). topic_mismatch = the note
+# already has a different topic; it's left alone — tell the user, don't "fix" it yourself.
+# missing_media = file not on disk, field left empty. missing_notes = deleted in Anki;
+# nothing changed (run `sync` to reconcile). Card status never changes.
+
+# 6. Refresh local dedupe cache from Anki (run after manual edits in Anki itself).
+#    One-way only: Anki → local DB; it never writes to Anki.
 ankiforgeai sync --json   # → {"synced": N}
 
 # Status check anytime

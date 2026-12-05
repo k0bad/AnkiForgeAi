@@ -16,7 +16,9 @@
     enrich examples               Догнать пример с переводом (LLM, батчами)
     enrich topics                 Разложить по темам слова, пришедшие без неё
     push                          Approved → Anki
-    sync                          Обновить кэш заметок из Anki
+    update                        Дописать в уже отправленные заметки то, что появилось
+                                  в базе после push (только пустые поля, недостающие теги)
+    sync                          Обновить кэш заметок из Anki (только Anki → база)
     delete <id...>                Удалить карточки насовсем (Anki + БД), освободить номер
     stats                         Статистика по статусам
     init                          Инициализация БД и Note Type в Anki
@@ -36,6 +38,7 @@ from typing import NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
@@ -55,6 +58,7 @@ from .anki.notetype import (
 )
 from .anki.notetype import _get_note_type_name as get_note_type_name
 from .anki.sync import sync_anki_to_cache
+from .anki.update import UpdateReport, update_pushed_notes
 from .config import (
     ROOT_ENV_VAR,
     ROOT_SOURCE_LABELS,
@@ -909,6 +913,91 @@ def push(
                 f"{hint['next_level'].upper()} (ankiforgeai ingest topic ... "
                 f"--level {hint['next_level'].upper()})"
             )
+
+
+@app.command()
+def update(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Показать, что изменилось бы, ничего не записывая"
+    ),
+    limit: int = typer.Option(
+        0, "--limit", help="Изменить не больше N заметок (0 — все); для пробного прогона"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
+    language: str | None = _LANGUAGE_OPT,
+) -> None:
+    """Дописать в уже отправленные заметки то, что появилось в базе после push.
+
+    `push` создаёт заметку один раз, а `enrich ...` статус не меняет — формы,
+    тема, транскрипция, пример для pushed-карточки так и оставались в базе.
+    Пишется только то, чего в заметке нет: пустое поле, которое в базе заполнено,
+    и недостающие теги. Заполненное поле не перезаписывается (его могли поправить
+    в Anki), теги не снимаются, расходящаяся тема только показывается. Статус
+    карточек не меняется.
+    """
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+    anki = AnkiConnect(cfg)
+
+    with bound_run("update"):
+        try:
+            report = asyncio.run(
+                update_pushed_notes(db, anki, cfg, dry_run=dry_run, limit=max(limit, 0))
+            )
+        except AnkiConnectError as e:
+            console.print(f"[red]✗[/] {e}")
+            raise typer.Exit(code=1) from e
+
+    if as_json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False))
+        return
+    _print_update_report(report, cfg)
+
+
+def _print_update_report(report: UpdateReport, cfg: Config) -> None:
+    if report.dry_run:
+        console.print("[yellow]dry-run[/] — в Anki ничего не записано")
+    for note in report.notes:
+        # escape: в слове и в тексте ошибки AnkiConnect бывают квадратные скобки
+        # (`[sound:...]`), которые rich иначе съест как разметку
+        head = f"  [bold]{note.card_id}[/] {escape(note.word)}"
+        changes = []
+        if note.fields:
+            changes.append("поля: " + ", ".join(note.fields))
+        if note.tags:
+            changes.append("теги: " + " ".join(f"+{t}" for t in note.tags))
+        if changes:
+            console.print(f"{head}  " + " · ".join(changes))
+        for media in note.missing_media:
+            folder = cfg.paths.audio_dir if media["kind"] == "audio" else cfg.paths.images_dir
+            console.print(
+                f"{head}  [yellow]![/] нет файла {folder / media['file']} — "
+                f"поле {media['field']} оставлено пустым"
+            )
+        if note.topic_mismatch:
+            mismatch = note.topic_mismatch
+            anki_side = ", ".join(mismatch["anki_tags"]) or f"поле: {mismatch['anki_field']}"
+            console.print(
+                f"{head}  [yellow]![/] тема в Anki — {anki_side}, в базе — "
+                f"{mismatch['card']}; оставлена как есть"
+            )
+        for error in note.errors:
+            console.print(f"{head}  [red]✗[/] {escape(error[:160])}")
+
+    if report.missing_notes:
+        ids = ", ".join(str(m["card_id"]) for m in report.missing_notes[:20])
+        more = f" (+{len(report.missing_notes) - 20})" if len(report.missing_notes) > 20 else ""
+        console.print(
+            f"[yellow]![/] заметок нет в Anki: {len(report.missing_notes)} — карточки {ids}{more}; "
+            "не тронуты (удалённые в Anki заметки разбирает `ankiforgeai sync`)"
+        )
+
+    counts = report.counts()
+    verb = "изменилось бы" if report.dry_run else "обновлено"
+    console.print(
+        f"[green]✓[/] проверено заметок: {counts['checked']}, {verb}: {counts['updated']} "
+        f"(полей {counts['fields']}, тегов {counts['tags']}, файлов {counts['media']})"
+    )
 
 
 @app.command()

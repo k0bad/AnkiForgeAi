@@ -13,6 +13,26 @@ All notable changes to AnkiForgeAI will be documented in this file.
   warns on stderr when the current directory holds a `config.yaml` it is not reading.
   `stats` and `doctor` print the DB path (`db_path` in their `--json`; existing keys
   unchanged), and so does `--dry-run`. Closes #83.
+- `ankiforgeai update` — carries into already-pushed Anki notes what the DB learned
+  after `push` (issue #80). `push` creates a note once and never revisits it, `sync`
+  only goes Anki → DB, and the `enrich` commands deliberately keep card status — so
+  forms, a topic, a pronunciation or an example found for a pushed card stayed in
+  SQLite and never reached the deck, where they are actually looked at.
+  The defaults are additive only, because the note may have been edited in Anki and
+  Anki is the source of truth: a field is written only when it is empty in the note
+  (by Anki's own definition, so a `<br>` left by the editor counts as empty) and
+  filled in the DB; a filled field is never overwritten. Tags from `auto_tags()` are
+  added when missing and none are removed. A note whose topic in Anki (`topic::` tag
+  or Topic field) differs from the card's is listed as a mismatch and left alone,
+  tag and field both — a second topic tag or a field arguing with the tag would be
+  worse than either. Audio and image are uploaded the same way `push` does
+  (`deleteExisting: false`) and the note gets the name Anki returned; a file missing
+  on disk leaves the field empty and is reported. Notes deleted in Anki are reported
+  and nothing changes for them. Card status never changes; each updated card gets one
+  `anki_update` audit_log entry. Reads go `notesInfo` per chunk and writes one `multi`
+  per chunk, not a request per field. `--dry-run`, `--limit N` (notes that actually
+  change, so a trial run on a mostly up-to-date deck still shows something), `--json`,
+  `--language`.
 - `ankiforgeai enrich topics` — sorts cards into topics, which is where the `topic::`
   Anki tag comes from. Cards imported from a picture dictionary get theirs for free
   (such a source keeps its own tree, `dyr::fugler`), but a word typed in from a lesson or a
