@@ -39,6 +39,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
+from . import duplicates as duplicates_mod
 from .anki.connect import AnkiConnect, AnkiConnectError
 from .anki.notetype import (
     CARD_TEMPLATE_NAME,
@@ -994,6 +995,61 @@ def doctor(
 
     if problems:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def duplicates(
+    as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
+    language: str | None = typer.Option(
+        None, "--language", "-l", help="Искать только в этом языке (по умолчанию — во всех)"
+    ),
+) -> None:
+    """Найти карточки с одним и тем же словом внутри базы (issue #86). Только чтение.
+
+    Группы: «merge» — переводы совпадают (кандидат на слияние), «homonym» — переводы
+    разные (скорее омонимы). Ничего не сливает и не удаляет; код выхода всегда 0.
+    """
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+
+    cards = [c for st in Status for c in db.get_by_status(st, language)]
+    groups = duplicates_mod.find_duplicates(cards)
+    summary = duplicates_mod.summarize(groups)
+
+    if as_json:
+        print(json.dumps([g.to_dict() for g in groups], ensure_ascii=False, indent=2))
+        return
+
+    if not groups:
+        console.print("[green]✓[/] Повторов не найдено")
+        return
+
+    console.print(
+        f"Слов, встречающихся больше одного раза: {summary['words']}   "
+        f"({summary['cards']} карточек)\n"
+        f"  перевод совпадает — кандидат на слияние:  {summary['merge']}\n"
+        f"  перевод различается — вероятные омонимы:  {summary['homonym']}"
+    )
+    for group in groups:
+        merge = group.kind == "merge"
+        table = Table(
+            title=f"{group.word} ({group.language}) — "
+            + ("кандидат на слияние" if merge else "вероятные омонимы"),
+            title_style="yellow" if merge else "cyan",
+        )
+        for col in ("ID", "Слово", "Перевод", "Тема", "Статус", "Источник", "Anki note"):
+            table.add_column(col)
+        for c in group.cards:
+            table.add_row(
+                str(c.id),
+                c.word,
+                c.translation,
+                c.topic or "",
+                c.status.value,
+                c.source or "",
+                str(c.anki_note_id) if c.anki_note_id else "",
+            )
+        console.print(table)
 
 
 @app.command(name="migrate-ids")

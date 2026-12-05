@@ -19,6 +19,7 @@ ankiforgeai review                                        # интерактив
 ankiforgeai push                                          # отправка в Anki
 ankiforgeai sync                                          # синхронизация Anki → кэш
 ankiforgeai stats                                         # статистика
+ankiforgeai duplicates                                   # повторы слова внутри базы (только чтение)
 ankiforgeai doctor                                        # сверка enrich/images-тумблеров с данными карточек
 ankiforgeai delete <id> [<id> ...]                        # безвозвратное удаление, номер освобождается
 ankiforgeai migrate-ids                                   # разовая миграция UUID → последовательные ID
@@ -49,6 +50,7 @@ src/ankicards/
 ├── cli.py             # Typer CLI — все команды
 ├── llm.py             # LLM-клиент (OpenRouter/Anthropic), load_prompt()
 ├── dedupe.py          # Exact + fuzzy совпадения (rapidfuzz)
+├── duplicates.py      # find_duplicates() — повторы слова внутри базы, merge vs homonym
 ├── doctor.py          # find_inconsistencies() — enrich/images тумблеры vs данные карточек
 ├── migrate_ids.py      # разовая миграция card.id UUID → последовательные int (ankiforgeai migrate-ids)
 ├── setup_wizard.py     # интерактивный мастер `ankiforgeai setup` → пишет config.yaml

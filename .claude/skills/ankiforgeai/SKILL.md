@@ -66,6 +66,9 @@ ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "push
 
 # Consistency check (approved/pushed cards vs enrich/images config toggles)
 ankiforgeai doctor --json  # → JSON array of problems, [] = clean; exit 1 if any found
+
+# Duplicates already inside the base (read-only, exit 0 always)
+ankiforgeai duplicates --json  # → JSON array of groups: {"language","word","kind": "merge"|"homonym","cards":[{id,word,translation,topic,status,source,anki_note_id}]}; --language/-l to narrow
 ```
 
 ## Typical end-to-end flow

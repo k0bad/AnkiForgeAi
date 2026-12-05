@@ -41,6 +41,9 @@ ankiforgeai push
 ankiforgeai sync
 ankiforgeai stats
 ankiforgeai doctor          # consistency check: enrich/images config toggles vs actual card data
+ankiforgeai duplicates      # read-only: cards sharing a word inside one language (issue #86), split into
+                            # "merge" (translations match after normalisation / share a `,`-`;` meaning)
+                            # and "homonym"; skipped excluded; --language/-l (default all), --json; exit 0
 ankiforgeai delete <id> [<id> ...]  # permanently delete cards, frees their id for reuse (irreversible)
 ankiforgeai setup           # interactive wizard: pick language, provider, Anki URL → writes config.yaml
 
@@ -107,6 +110,7 @@ Review can interrupt at any stage — user sees pending/review cards and accepts
 | `enrich/backfill.py` | Догон одной enrich-стадии по всей базе: режет карточки на куски, шлёт по одному LLM-вызову на кусок и пишет результат сразу — в отличие от `pipeline._run_enrich_stage`, где вся пачка идёт одним вызовом и обрыв теряет всё |
 | `media/tts.py` | edge-tts → `{card.id}_nb.mp3` in `media/audio/` |
 | `media/images.py` | Provider from `images.provider` (unsplash/pexels/pixabay/openverse) → `{card.id}.jpg` in `media/images/` (nouns only) |
+| `duplicates.py` | Read-only scan of the base against itself: groups cards by normalised word per language (reuses `dedupe._normalize` + `lemma_prefixes`), classifies merge candidate vs likely homonym |
 | `review/html_report.py` | Самодостаточная HTML-страница ревью: фото и mp3 вшиты как data: URI, на выходе — готовые `review skip/accept` для терминала |
 | `review/interactive.py` | rich + questionary terminal UI; `accept` batches enrich/media via `pipeline.enrich_and_generate_media()` at session end |
 
