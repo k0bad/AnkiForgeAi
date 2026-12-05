@@ -96,7 +96,7 @@ languages/{code}/
 ├── language.yaml      # Единственный источник истины для языка (см. секцию 4)
 └── prompts/           # Языковые промпты (переопределяют prompts/)
 
-.claude/skills/ankiforgeai/
+.claude/skills/ankiforgeai-cli/
 └── SKILL.md            # Контракт для AI-агента: --json/review по id вместо TTY-промптов
                          # (в git, но НЕ публикуется на PyPI; `ankiforgeai setup` синхронизирует
                          # её trigger-phrase примеры под выбранный ui_language, см. §10)

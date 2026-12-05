@@ -235,7 +235,7 @@ stale.
 ## Using with Claude Code (CLI skill)
 
 This repo ships the `ankiforgeai` CLI above (what `pip install ankiforgeai` gets you)
-and a [Claude Code Agent Skill](.claude/skills/ankiforgeai/SKILL.md) checked into git alongside it.
+and a [Claude Code Agent Skill](.claude/skills/ankiforgeai-cli/SKILL.md) checked into git alongside it.
 When [Claude Code](https://claude.com/claude-code) works inside this directory it auto-loads
 `SKILL.md` and drives the same CLI non-interactively — `--json` output, `review accept/skip/suspend/
 resume/edit <id>` by card id instead of the TTY prompts `ankiforgeai review` needs a human terminal
