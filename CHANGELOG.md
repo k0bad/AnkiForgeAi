@@ -4,6 +4,8 @@ All notable changes to AnkiForgeAI will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-06
+
 ### Added
 - Agent Skill in `skills/ankiforgeai/`: a self-contained way to make cards without the CLI,
   a database or an LLM key. The agent running the skill (Claude Code, Codex, Cursor, …)

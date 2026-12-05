@@ -4,7 +4,7 @@ description: "Create Anki flashcards and vocabulary decks for language learning:
 license: MIT
 compatibility: "Needs Python 3.10+ with the genanki package (uv run installs it automatically from the script's inline metadata; otherwise pip install genanki). Optional: edge-tts and network for audio; Anki desktop with the AnkiConnect add-on for direct import (local machine only)."
 metadata:
-  version: "0.1.0"
+  version: "0.6.0"
   repository: https://github.com/k0bad/AnkiForgeAi
 ---
 

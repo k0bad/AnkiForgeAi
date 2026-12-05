@@ -1,6 +1,6 @@
 [project]
 name = "ankiforgeai"
-version = "0.5.0"
+version = "0.6.0"
 description = "AnkiForgeAI — multilingual vocabulary pipeline with AI-powered flashcard generation for any language."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -95,7 +95,9 @@ packages = ["src/ankicards"]
 "prompts" = "ankicards/prompts"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "languages", "prompts", "README.md", "LICENSE", "CHANGELOG.md"]
+# Anchored to the root: a bare "languages"/"prompts" also matches the agent skill's generated
+# copies under skills/ankiforgeai/, which belong to the skill, not the package.
+include = ["/src", "/languages", "/prompts", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [tool.ruff]
 line-length = 100
