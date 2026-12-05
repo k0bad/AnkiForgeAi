@@ -178,11 +178,12 @@ class Decision(BaseModel):
 
 class Inconsistency(BaseModel):
     """Найденное doctor-проверкой расхождение между включённым тумблером
-    enrichment-конфига и фактическими данными карточки."""
+    enrichment-конфига и фактическими данными карточки — или порча самой строки
+    в БД (check="date_added")."""
 
     card_id: int
     word: str
     # "enrich.grammar" | "enrich.examples" | "enrich.pronunciation"
-    # | "images.enabled" | "anki_note_id"
+    # | "images.enabled" | "anki_note_id" | "date_added" (issue #82)
     check: str
     reason: str

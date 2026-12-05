@@ -66,7 +66,9 @@ def cfg(tmp_path: Path) -> Config:
 
 
 class _FakeAnki:
-    """note_id -> {"fields": {...}}; find_notes/notes_info читают отсюда."""
+    """note_id -> {"fields": {...}}; find_notes/notes_info читают отсюда.
+
+    notes_info на неизвестный note_id отдаёт `{}`, как настоящий AnkiConnect."""
 
     def __init__(self, notes: dict[int, dict]) -> None:
         self._notes = notes
@@ -81,6 +83,8 @@ class _FakeAnki:
                 "fields": {k: {"value": v} for k, v in self._notes[nid]["fields"].items()},
                 "tags": self._notes[nid].get("tags", []),
             }
+            if nid in self._notes
+            else {}
             for nid in note_ids
         ]
 

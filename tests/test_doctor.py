@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+import typer
 
 from ankicards.anki.sync import sync_anki_to_cache
 from ankicards.config import (
@@ -27,6 +29,7 @@ from ankicards.doctor import (
     count_images_found,
     count_images_skipped_not_noun,
     find_inconsistencies,
+    find_malformed_dates,
 )
 from ankicards.models import POS, Card, Status
 
@@ -376,3 +379,86 @@ async def test_corruption_still_caught_after_anki_sync_populates_cache(
 
     checks = {(p.card_id, p.check) for p in problems}
     assert checks == {(corrupted.id, "enrich.grammar"), (corrupted.id, "anki_note_id")}
+
+
+# ───────────── date_added (issue #82) ─────────────
+
+
+def _force_date_added(db: Database, card_id: int | None, raw: str) -> None:
+    """Записать date_added в обход CHECK — как это делалось в базах до issue #82."""
+    with db.connect() as conn:
+        conn.execute("PRAGMA ignore_check_constraints = ON")
+        conn.execute("UPDATE cards SET date_added = ? WHERE id = ?", (raw, card_id))
+
+
+def test_malformed_date_added_flagged_on_any_status(db: Database) -> None:
+    """Кривая дата — порча строки, а не незавершённый enrichment: ловится и у pending."""
+    stamped = _card(db, word="bil", status=Status.PENDING)
+    garbage = _card(db, word="båt", status=Status.PUSHED, anki_note_id=7)
+    _card(db, word="hus")  # нормальная дата — не флагуется
+    _force_date_added(db, stamped.id, "2026-08-17T19:10:51.318000+00:00")
+    _force_date_added(db, garbage.id, "вчера")
+
+    problems = {p.card_id: p for p in find_malformed_dates(db)}
+
+    assert set(problems) == {stamped.id, garbage.id}
+    assert {p.check for p in problems.values()} == {"date_added"}
+    assert problems[stamped.id].word == "bil"
+    # Из метки времени дату извлечь можно — в reason готовый UPDATE с ней.
+    assert f"date_added = '2026-08-17' WHERE id = {stamped.id}" in problems[stamped.id].reason
+    assert "'вчера'" in problems[garbage.id].reason
+
+
+def test_malformed_date_added_scoped_by_language(db: Database) -> None:
+    card = Card(language="de", word="Haus", pos=POS.NOUN, translation="дом")
+    db.insert_card(card)
+    _force_date_added(db, card.id, "2026-08-17T19:10:51+00:00")
+
+    assert find_malformed_dates(db, "nb") == []
+    assert [p.card_id for p in find_malformed_dates(db, "de")] == [card.id]
+    assert [p.card_id for p in find_malformed_dates(db)] == [card.id]
+
+
+def test_well_formed_dates_not_flagged(db: Database) -> None:
+    _card(db, status=Status.PENDING)
+    _card(db, word="bil", status=Status.APPROVED)
+
+    assert find_malformed_dates(db) == []
+
+
+def _run_doctor_cli(cfg: Config, monkeypatch: pytest.MonkeyPatch) -> int:
+    from ankicards import cli
+
+    monkeypatch.setattr(cli, "get_config", lambda: cfg)
+    with pytest.raises(typer.Exit) as excinfo:
+        cli.doctor(as_json=True, language=None)
+    return excinfo.value.exit_code
+
+
+def test_doctor_command_reports_a_malformed_date_and_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _make_config(tmp_path, enrich=_ALL_ENRICH_OFF, images=ImagesConfig(enabled=False))
+    db = Database(cfg.paths.db)
+    card = _card(db)
+    _force_date_added(db, card.id, "2026-08-17T19:10:51.318000+00:00")
+
+    assert _run_doctor_cli(cfg, monkeypatch) == 1
+
+    report = json.loads(capsys.readouterr().out)
+    assert [(p["card_id"], p["check"]) for p in report["problems"]] == [(card.id, "date_added")]
+
+
+def test_doctor_command_names_an_unreadable_card_instead_of_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _make_config(tmp_path, enrich=_ALL_ENRICH_OFF, images=ImagesConfig(enabled=False))
+    db = Database(cfg.paths.db)
+    card = _card(db)
+    _force_date_added(db, card.id, "вчера")
+
+    assert _run_doctor_cli(cfg, monkeypatch) == 1
+
+    out = capsys.readouterr().out
+    assert f"id={card.id}" in out
+    assert "'вчера'" in out

@@ -14,7 +14,8 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from enum import Enum
 from pathlib import Path
 
 import structlog
@@ -30,7 +31,32 @@ class IdMigrationRequiredError(RuntimeError):
     перед тем, как эта версия сможет работать с базой (см. migrate_ids.py)."""
 
 
-SCHEMA = """
+class DatabaseNotFoundError(FileNotFoundError):
+    """Файла базы нет, а открыть её попросили без создания (Database(..., create=False))."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"база не найдена: {path}")
+        self.path = path
+
+
+class CorruptCardError(ValueError):
+    """Строку cards нельзя превратить в Card (issue #82).
+
+    Сообщение называет id карточки и плохое значение: голый ValueError из
+    date.fromisoformat не говорил ни того, ни другого, а падала на нём не одна
+    карточка, а вся выборка get_by_status — и с ней stats/doctor/review/push.
+    """
+
+
+# Ровно YYYY-MM-DD — то, что пишет _column_value и ждёт _row_to_card. Тот же шаблон
+# стоит в CHECK у cards.date_added и в doctor (Database.cards_with_malformed_date_added).
+_DATE_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+
+# CHECK на date_added (issue #82) появляется только у новых баз: CREATE TABLE IF NOT
+# EXISTS существующую таблицу не трогает, а пересобирать её ради ограничения
+# незачем — плохие строки там находит `doctor`, а _row_to_card читает метку
+# времени снисходительно.
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS cards (
     id                  INTEGER PRIMARY KEY,
     language            TEXT,           -- код языкового профиля (issue #63), см. Database._migrate
@@ -49,7 +75,7 @@ CREATE TABLE IF NOT EXISTS cards (
     audio               TEXT,
     tags                TEXT,           -- JSON list
     status              TEXT NOT NULL DEFAULT 'pending',
-    date_added          TEXT NOT NULL,
+    date_added          TEXT NOT NULL CHECK (date_added GLOB '{_DATE_GLOB}'),
     anki_note_id        INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_cards_word     ON cards(word);
@@ -81,11 +107,42 @@ CREATE TABLE IF NOT EXISTS anki_cache (
 CREATE INDEX IF NOT EXISTS idx_anki_word ON anki_cache(word);
 """
 
+# Колонки cards выводятся из модели, а не перечисляются руками (issue #81): рукописный
+# список в UPDATE трижды отставал от Card — pos, topic, image_query (а до них tags)
+# дописывает поздняя стадия, а не импортёр, и каждый раз значение жило в объекте до
+# конца процесса, на диск не попадало, и обнаруживалось это неделями позже. Теперь
+# поле, добавленное в Card, пишется само; если колонки под него нет, INSERT упадёт
+# сразу и громко, а не потеряет данные молча.
+_CARD_COLUMNS: tuple[str, ...] = tuple(Card.model_fields)
+
+# Что update_card не переписывает — фиксируется при создании карточки, и объект в
+# памяти не вправе это менять:
+#   id         — ключ WHERE, а не данные;
+#   language   — по нему разведены dedupe, review и push (issue #63), из него же
+#                суффикс имени аудиофайла: другой язык — это другая карточка;
+#   source     — откуда карточка пришла: происхождение, а не состояние;
+#   date_added — когда она создана; по нему сортирует get_by_status.
+# Всё остальное, включая word/level/anki_note_id, update_card сохраняет как есть.
+_IMMUTABLE_ON_UPDATE: frozenset[str] = frozenset({"id", "language", "source", "date_added"})
+_UPDATE_COLUMNS: tuple[str, ...] = tuple(c for c in _CARD_COLUMNS if c not in _IMMUTABLE_ON_UPDATE)
+
+_INSERT_SQL = (
+    f"INSERT INTO cards ({', '.join(_CARD_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in _CARD_COLUMNS)})"
+)
+_UPDATE_SQL = f"UPDATE cards SET {', '.join(f'{c} = ?' for c in _UPDATE_COLUMNS)} WHERE id = ?"
+
 
 class Database:
     """Тонкая обёртка над sqlite3 с явными транзакциями."""
 
-    def __init__(self, path: Path, default_language: str = "nb") -> None:
+    def __init__(self, path: Path, default_language: str = "nb", *, create: bool = True) -> None:
+        """create=False — только открыть существующую базу, а при её отсутствии
+        поднять DatabaseNotFoundError, ничего не создав на диске (ни файла, ни
+        каталога). Так открывают базу CLI-команды кроме init/setup (issue #83):
+        молча созданная пустая база по неверному пути выглядит как «0 карточек»."""
+        if not create and not path.exists():
+            raise DatabaseNotFoundError(path)
         self.path = path
         self.default_language = default_language
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -178,36 +235,12 @@ class Database:
 
     def insert_card(self, card: Card) -> None:
         """Вставить новую карточку, выделив ей наименьший свободный номер (мутирует card.id)."""
+        # Сериализуем до выделения номера: карточка с негодной датой (issue #82) должна
+        # отвалиться, не получив id и не оставив его в объекте.
+        values = {c: _column_value(card, c) for c in _CARD_COLUMNS}
         with self.connect() as conn:
-            card.id = self._next_free_id(conn)
-            conn.execute(
-                """INSERT INTO cards (
-                    id, language, word, pronunciation, translation, image_query, example,
-                    example_translation, pos, forms, level, topic, source, image, audio,
-                    tags, status, date_added, anki_note_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    card.id,
-                    card.language,
-                    card.word,
-                    card.pronunciation,
-                    card.translation,
-                    card.image_query,
-                    card.example,
-                    card.example_translation,
-                    card.pos.value,
-                    json.dumps(card.forms) if card.forms else None,
-                    card.level.value if card.level else None,
-                    card.topic,
-                    card.source,
-                    card.image,
-                    card.audio,
-                    json.dumps(card.tags),
-                    card.status.value,
-                    card.date_added.isoformat(),
-                    card.anki_note_id,
-                ),
-            )
+            card.id = values["id"] = self._next_free_id(conn)
+            conn.execute(_INSERT_SQL, list(values.values()))
 
     def update_status(self, card_id: int, status: Status) -> None:
         with self.connect() as conn:
@@ -217,53 +250,19 @@ class Database:
             )
 
     def update_card(self, card: Card) -> None:
-        """Перезаписать поля, которые может изменить enrichment/media (+ status).
+        """Сохранить карточку, уже существующую в БД, целиком — кроме _IMMUTABLE_ON_UPDATE.
 
-        Для карточек, уже существующих в БД (обычно review → accept, см. issue #11) —
-        insert_card() тут не годится, он INSERT, а не UPDATE.
+        Зовут после enrichment/media (review → accept, см. issue #11), после выбора
+        картинки, из backfill-команд — insert_card() тут не годится, он INSERT, а не
+        UPDATE. Колонки берутся из модели (см. _CARD_COLUMNS), так что поле, которое
+        дописывает поздняя стадия, сохраняется без правки этого метода (issue #81).
+
+        date_added в их число не входит, так что и метка времени, оказавшаяся в
+        объекте, через UPDATE на диск не попадёт — проверка даты (issue #82)
+        срабатывает при INSERT, где значение пишется.
         """
         with self.connect() as conn:
-            conn.execute(
-                """UPDATE cards SET
-                    pronunciation = ?, translation = ?, image_query = ?, example = ?,
-                    example_translation = ?, pos = ?, topic = ?, forms = ?, image = ?,
-                    audio = ?, tags = ?, status = ?
-                   WHERE id = ?""",
-                (
-                    card.pronunciation,
-                    card.translation,
-                    # image_query — англ. gloss, по которому ищется фото. Его пишет
-                    # enrich.translation отдельным LLM-вызовом на карточку, и до сих
-                    # пор этот вызов был впустую: колонки в UPDATE не было, значение
-                    # жило только в объекте. Фото при этом искалось по норвежскому
-                    # слову (images.py: `card.image_query or card.word`), а на
-                    # повторном accept gloss генерировался заново — и снова терялся.
-                    card.image_query,
-                    card.example,
-                    card.example_translation,
-                    # pos — потому что его меняет не только человек через `review edit`
-                    # (у того свой UPDATE), но и enrich.pos на accept. Без этой колонки
-                    # разобранная часть речи жила только в объекте и умирала вместе с
-                    # ним: карточка оставалась `other`, а с ней теряла и грамматические
-                    # формы, и тег pos::noun, по которому в Anki режут колоды.
-                    card.pos.value,
-                    # topic — по той же причине, что и pos выше: его меняет не
-                    # только человек через `review edit`, но и enrich.topics,
-                    # раскладывающая по темам слова, пришедшие без неё. Без этой
-                    # колонки разложенная тема жила бы только в объекте и умирала
-                    # вместе с ним — а с ней и тег topic::, ради которого всё.
-                    card.topic,
-                    json.dumps(card.forms) if card.forms else None,
-                    card.image,
-                    card.audio,
-                    # tags попадают сюда, потому что их меняет не только ingest:
-                    # accept навешивает verified-тег (Card.mark_verified), и без
-                    # этой колонки он терялся бы на первом же update_card.
-                    json.dumps(card.tags),
-                    card.status.value,
-                    card.id,
-                ),
-            )
+            conn.execute(_UPDATE_SQL, [*(_column_value(card, c) for c in _UPDATE_COLUMNS), card.id])
 
     def get_by_status(self, status: Status, language: str | None = None) -> list[Card]:
         """Все карточки с заданным статусом. language=None — без фильтра по языку
@@ -278,6 +277,27 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [_row_to_card(r) for r in rows]
+
+    def cards_with_malformed_date_added(
+        self, language: str | None = None
+    ) -> list[tuple[int, str, str]]:
+        """(id, word, date_added) карточек любого статуса, где date_added — не
+        YYYY-MM-DD (issue #82): метка времени или что похуже. Для `doctor`.
+
+        Шаблон тот же, что в CHECK новых баз, — значит, это ровно те строки, которые
+        новая база не приняла бы; в их числе все с length(date_added) <> 10. Читает
+        сырые значения, не через _row_to_card: неразборчивая дата там бросает
+        CorruptCardError, а здесь её как раз надо показать.
+        """
+        query = f"SELECT id, word, date_added FROM cards WHERE NOT (date_added GLOB '{_DATE_GLOB}')"
+        params: list[str] = []
+        if language is not None:
+            query += " AND language = ?"
+            params.append(language)
+        query += " ORDER BY id"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [(r["id"], r["word"], r["date_added"]) for r in rows]
 
     def count_by_level(self, language: str | None = None) -> dict[str, dict[str, int]]:
         """{level: {status: count}} по всем карточкам с непустым level — для отчёта
@@ -431,10 +451,69 @@ class Database:
             )
 
 
+def _column_value(card: Card, name: str) -> object:
+    """Значение поля Card в том виде, в каком оно лежит в колонке cards.<name>.
+
+    Единственное место, где модель становится строкой таблицы: его зовут и
+    insert_card, и update_card, поэтому enum'ы, JSON для forms/tags и даты
+    сериализуются в обоих путях одинаково. _row_to_card — обратная операция.
+    """
+    value = getattr(card, name)
+    # Дата — и по значению, и по объявленному типу поля: присваивание модель не
+    # проверяет, так что в поле date может оказаться строка — её тоже надо разобрать.
+    if isinstance(value, date) or Card.model_fields[name].annotation is date:
+        return _as_iso_date(card, name, value)
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        # Пустой dict хранится как NULL (forms: «ещё не сгенерированы»), читается как None.
+        return json.dumps(value) if value else None
+    if isinstance(value, list):
+        return json.dumps(value)
+    return value
+
+
+def _as_iso_date(card: Card, name: str, value: object) -> str:
+    """Дата для TEXT-колонки — строго YYYY-MM-DD, как ждёт _row_to_card (issue #82).
+
+    Поле объявлено как date, но модель не проверяет присваивание, а datetime —
+    подкласс date: `card.date_added = datetime.now(UTC)` проходит молча, и
+    isoformat() записал бы метку времени, на которой потом падает чтение — у другой
+    команды, без указания, какая карточка виновата. Метку времени (объектом или
+    строкой ISO 8601) приводим к её дате; всё прочее — ошибка здесь, у причины.
+    """
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).date().isoformat()
+        except ValueError:
+            pass
+    who = f"«{card.word}»" + (f" (id={card.id})" if card.id is not None else "")
+    raise ValueError(
+        f"Карточка {who}: {name}={value!r} — не дата. Ожидается date или строка "
+        "ISO 8601 (YYYY-MM-DD либо метка времени)."
+    )
+
+
+def _parse_stored_date(row: sqlite3.Row, name: str) -> date:
+    """Прочитать дату из колонки снисходительно: datetime.fromisoformat разбирает и
+    YYYY-MM-DD, и метку времени, которую могла оставить старая запись (issue #82).
+    Не разобралось и так — CorruptCardError с id карточки и самим значением."""
+    raw = row[name]
+    try:
+        return datetime.fromisoformat(raw).date()
+    except (TypeError, ValueError) as e:
+        raise CorruptCardError(
+            f"Карточка id={row['id']}: {name}={raw!r} — не дата, строку не прочитать. "
+            f"Исправь её в базе: UPDATE cards SET {name} = 'YYYY-MM-DD' WHERE id = {row['id']}"
+        ) from e
+
+
 def _row_to_card(row: sqlite3.Row) -> Card:
     """Восстановить Card из строки SQLite."""
-    from datetime import date as date_cls
-
     return Card(
         id=row["id"],
         language=row["language"],
@@ -453,6 +532,6 @@ def _row_to_card(row: sqlite3.Row) -> Card:
         audio=row["audio"],
         tags=json.loads(row["tags"]) if row["tags"] else [],
         status=row["status"],
-        date_added=date_cls.fromisoformat(row["date_added"]),
+        date_added=_parse_stored_date(row, "date_added"),
         anki_note_id=row["anki_note_id"],
     )

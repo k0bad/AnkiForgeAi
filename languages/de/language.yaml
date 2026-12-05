@@ -2,7 +2,7 @@ code: de
 name: German
 article: true
 # Учебник пишет «der Hund», словарь — «Hund»: дедуп срезает эти токены перед словом
-lemma_prefixes: [der, die, das]
+lemma_prefixes: [der, die, das, ein, eine, zu]
 
 pos_labels:
   noun: "Substantiv / Nomen"

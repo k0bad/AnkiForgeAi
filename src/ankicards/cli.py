@@ -16,7 +16,9 @@
     enrich examples               Догнать пример с переводом (LLM, батчами)
     enrich topics                 Разложить по темам слова, пришедшие без неё
     push                          Approved → Anki
-    sync                          Обновить кэш заметок из Anki
+    update                        Дописать в уже отправленные заметки то, что появилось
+                                  в базе после push (только пустые поля, недостающие теги)
+    sync                          Обновить кэш заметок из Anki (только Anki → база)
     delete <id...>                Удалить карточки насовсем (Anki + БД), освободить номер
     stats                         Статистика по статусам
     init                          Инициализация БД и Note Type в Anki
@@ -32,13 +34,17 @@ import sys
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
+from . import config as config_module
+from . import duplicates as duplicates_mod
 from .anki.connect import AnkiConnect, AnkiConnectError
 from .anki.notetype import (
     CARD_TEMPLATE_NAME,
@@ -52,13 +58,23 @@ from .anki.notetype import (
 )
 from .anki.notetype import _get_note_type_name as get_note_type_name
 from .anki.sync import sync_anki_to_cache
-from .config import Config, get_config, set_config_override, with_language
-from .db import Database, IdMigrationRequiredError
+from .anki.update import UpdateReport, update_pushed_notes
+from .config import (
+    ROOT_ENV_VAR,
+    ROOT_SOURCE_LABELS,
+    Config,
+    get_config,
+    set_config_override,
+    shadowed_cwd_config,
+    with_language,
+)
+from .db import CorruptCardError, Database, DatabaseNotFoundError, IdMigrationRequiredError
 from .doctor import (
     count_images_failed_no_result,
     count_images_found,
     count_images_skipped_not_noun,
     find_inconsistencies,
+    find_malformed_dates,
 )
 from .enrich import backfill
 from .enrich import topics as topics_stage
@@ -72,6 +88,7 @@ from .migrate_ids import needs_migration
 from .models import Card, Status
 from .pipeline import (
     NoteTypeMissingError,
+    PushReport,
     check_level_progress,
     compute_streak,
     push_approved,
@@ -110,10 +127,39 @@ enrich_app = typer.Typer(
 app.add_typer(enrich_app, name="enrich")
 
 console = Console()
+# Предупреждения, которые не должны попадать в stdout: `--json` печатает туда результат.
+err_console = Console(stderr=True)
 
 _LANGUAGE_OPT = typer.Option(
     None, "--language", "-l", help="Переопределить language: из config.yaml на этот запуск"
 )
+
+
+def _project_root_label() -> str:
+    """«<путь> (<откуда он взялся>)» — для сообщений, где важно, чей это корень."""
+    source = ROOT_SOURCE_LABELS.get(
+        config_module.PROJECT_ROOT_SOURCE, config_module.PROJECT_ROOT_SOURCE
+    )
+    return f"{config_module.PROJECT_ROOT} ({source})"
+
+
+@app.callback()
+def main() -> None:
+    """AnkiForgeAI: слова → грамматика, примеры, медиа → Anki."""
+    # Issue #83: корень проекта выводится из расположения пакета, а не из cwd. Если
+    # в текущем каталоге лежит свой config.yaml, человек почти наверняка ждёт его
+    # (и его базу) — а команда молча возьмёт чужие. Одной строки в stderr хватает,
+    # чтобы это заметить до того, как «0 карточек» начнут отлаживать.
+    shadowed = shadowed_cwd_config()
+    if shadowed is not None:
+        # soft_wrap: пути с пробелами rich иначе рвёт посередине — не скопировать.
+        err_console.print(
+            f"[yellow]![/] Корень проекта: {_project_root_label()} — config.yaml, data/ "
+            "и media/ берутся оттуда.\n"
+            f"    {shadowed} из текущего каталога не читается; чтобы работать с ним, "
+            f"задай {ROOT_ENV_VAR}={shadowed.parent}",
+            soft_wrap=True,
+        )
 
 
 def _cfg(language: str | None) -> Config:
@@ -133,11 +179,30 @@ def _cfg(language: str | None) -> Config:
     return overridden
 
 
-def _open_db(cfg: Config) -> Database:
-    """Открыть Database, но с понятной ошибкой вместо трейсбека, если БД ещё
-    на старой (UUID) схеме id и ждёт `ankiforgeai migrate-ids`."""
+def _exit_db_missing(path: Path) -> NoReturn:
+    """Остановить команду: базы по этому пути нет (issue #83)."""
+    console.print(
+        f"[red]✗[/] Базы нет: {path}\n"
+        "    Создать её — `ankiforgeai init`. Если база уже есть, но в другом каталоге: "
+        f"корень проекта сейчас {_project_root_label()}, другой задаётся через "
+        f"{ROOT_ENV_VAR}.",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=1)
+
+
+def _open_db(cfg: Config, *, create: bool = False) -> Database:
+    """Открыть Database с понятной ошибкой вместо трейсбека, если БД ещё на старой
+    (UUID) схеме id и ждёт `ankiforgeai migrate-ids` — или если её нет вовсе.
+
+    Создаёт отсутствующую базу только init (create=True; setup создаёт её через init).
+    Остальным командам пустая база, молча заведённая по неверному пути, ничего не
+    даёт, кроме «0 карточек» и лишнего data/ankicards.db на диске (issue #83).
+    """
     try:
-        return Database(cfg.paths.db, default_language=cfg.language)
+        return Database(cfg.paths.db, default_language=cfg.language, create=create)
+    except DatabaseNotFoundError:
+        _exit_db_missing(cfg.paths.db)
     except IdMigrationRequiredError as e:
         console.print(f"[red]✗[/] {e}")
         raise typer.Exit(code=1) from e
@@ -185,7 +250,7 @@ def init(language: str | None = _LANGUAGE_OPT) -> None:
         console.print(f"[red]✗[/] Некорректная схема полей (anki.fields в language.yaml): {e}")
         raise typer.Exit(code=1) from e
 
-    _open_db(cfg)
+    _open_db(cfg, create=True)
     console.print(f"[green]✓[/] БД создана: {cfg.paths.db}")
 
     async def _run() -> None:
@@ -631,6 +696,9 @@ async def _run_backfill(
     pending = sum(1 for c in cards if not is_complete(c))
     if limit:
         pending = min(pending, limit)
+    if dry_run:
+        # «0 карточек» в пробном прогоне чаще значит «не та база», чем «всё готово».
+        console.print(f"[dim]База: {db.path}[/]", soft_wrap=True)
     console.print(f"[cyan]→[/] {stage}: {pending} карточек, по {chunk} за вызов")
     with Progress(
         SpinnerColumn(),
@@ -780,18 +848,18 @@ def enrich_topics_cmd(
 @app.command()
 def push(
     deck: str | None = typer.Option(
-        None, "--deck", help="Отправить в эту колоду вместо той, что в профиле языка"
+        None,
+        "--deck",
+        help="Отправить всё в эту колоду — вместо колоды профиля и правил anki.deck_rules",
     ),
     as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
     language: str | None = _LANGUAGE_OPT,
 ) -> None:
     """Отправить approved-карточки в Anki.
 
-    `--deck` подменяет колоду на один запуск. Постоянная лежит в
-    `languages/{code}/language.yaml`, но это общий профиль языка: отправить
-    отдельный набор карточек в свою колоду, не переписав его для всех, иначе
-    было нечем. Колода верхнего уровня, а не подколода: `deck:Norsk` в Anki
-    матчит и вложенные, так что `sync` соседней базы затянул бы чужие заметки.
+    Колода — своя у каждой карточки: первое совпавшее по source/topic правило
+    `anki.deck_rules` в config.yaml, иначе колода профиля языка. Недостающие
+    колоды создаются. `--deck` перекрывает всё это на один запуск.
     """
     cfg = _cfg(language)
     db = _open_db(cfg)
@@ -799,8 +867,10 @@ def push(
     if deck:
         console.print(f"[cyan]→[/] колода: {anki.deck}")
 
+    push_report = PushReport()
+
     async def _run() -> tuple[int, list[dict]]:
-        count = await push_approved(db, anki, cfg)
+        count = await push_approved(db, anki, cfg, push_report)
         hints = await check_level_progress(db, anki, cfg) if count > 0 else []
         return count, hints
 
@@ -812,9 +882,30 @@ def push(
             raise typer.Exit(code=1) from e
 
     if as_json:
-        print(json.dumps({"pushed": count, "level_hints": hints}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "pushed": count,
+                    "level_hints": hints,
+                    "duplicates": push_report.duplicates,
+                    "failures": push_report.failures,
+                },
+                ensure_ascii=False,
+            )
+        )
     else:
         console.print(f"[green]✓[/] Отправлено в Anki: {count}")
+        if push_report.duplicates:
+            console.print(
+                f"[yellow]![/] Не отправлено, в колоде уже есть заметка с таким Word: "
+                f"{len(push_report.duplicates)} (карточки остались approved)"
+            )
+            for d in push_report.duplicates:
+                console.print(f"    {d['word']}  (id {d['id']})")
+        if push_report.failures:
+            console.print(f"[red]✗[/] Не отправлено из-за ошибок: {len(push_report.failures)}")
+            for f in push_report.failures:
+                console.print(f"    {f['word']}  (id {f['id']}): {f['error']}")
         for hint in hints:
             console.print(
                 f"[yellow]💡[/] Уровень {hint['level'].upper()}: {hint['mature']}/{hint['total']} "
@@ -822,6 +913,91 @@ def push(
                 f"{hint['next_level'].upper()} (ankiforgeai ingest topic ... "
                 f"--level {hint['next_level'].upper()})"
             )
+
+
+@app.command()
+def update(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Показать, что изменилось бы, ничего не записывая"
+    ),
+    limit: int = typer.Option(
+        0, "--limit", help="Изменить не больше N заметок (0 — все); для пробного прогона"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
+    language: str | None = _LANGUAGE_OPT,
+) -> None:
+    """Дописать в уже отправленные заметки то, что появилось в базе после push.
+
+    `push` создаёт заметку один раз, а `enrich ...` статус не меняет — формы,
+    тема, транскрипция, пример для pushed-карточки так и оставались в базе.
+    Пишется только то, чего в заметке нет: пустое поле, которое в базе заполнено,
+    и недостающие теги. Заполненное поле не перезаписывается (его могли поправить
+    в Anki), теги не снимаются, расходящаяся тема только показывается. Статус
+    карточек не меняется.
+    """
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+    anki = AnkiConnect(cfg)
+
+    with bound_run("update"):
+        try:
+            report = asyncio.run(
+                update_pushed_notes(db, anki, cfg, dry_run=dry_run, limit=max(limit, 0))
+            )
+        except AnkiConnectError as e:
+            console.print(f"[red]✗[/] {e}")
+            raise typer.Exit(code=1) from e
+
+    if as_json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False))
+        return
+    _print_update_report(report, cfg)
+
+
+def _print_update_report(report: UpdateReport, cfg: Config) -> None:
+    if report.dry_run:
+        console.print("[yellow]dry-run[/] — в Anki ничего не записано")
+    for note in report.notes:
+        # escape: в слове и в тексте ошибки AnkiConnect бывают квадратные скобки
+        # (`[sound:...]`), которые rich иначе съест как разметку
+        head = f"  [bold]{note.card_id}[/] {escape(note.word)}"
+        changes = []
+        if note.fields:
+            changes.append("поля: " + ", ".join(note.fields))
+        if note.tags:
+            changes.append("теги: " + " ".join(f"+{t}" for t in note.tags))
+        if changes:
+            console.print(f"{head}  " + " · ".join(changes))
+        for media in note.missing_media:
+            folder = cfg.paths.audio_dir if media["kind"] == "audio" else cfg.paths.images_dir
+            console.print(
+                f"{head}  [yellow]![/] нет файла {folder / media['file']} — "
+                f"поле {media['field']} оставлено пустым"
+            )
+        if note.topic_mismatch:
+            mismatch = note.topic_mismatch
+            anki_side = ", ".join(mismatch["anki_tags"]) or f"поле: {mismatch['anki_field']}"
+            console.print(
+                f"{head}  [yellow]![/] тема в Anki — {anki_side}, в базе — "
+                f"{mismatch['card']}; оставлена как есть"
+            )
+        for error in note.errors:
+            console.print(f"{head}  [red]✗[/] {escape(error[:160])}")
+
+    if report.missing_notes:
+        ids = ", ".join(str(m["card_id"]) for m in report.missing_notes[:20])
+        more = f" (+{len(report.missing_notes) - 20})" if len(report.missing_notes) > 20 else ""
+        console.print(
+            f"[yellow]![/] заметок нет в Anki: {len(report.missing_notes)} — карточки {ids}{more}; "
+            "не тронуты (удалённые в Anki заметки разбирает `ankiforgeai sync`)"
+        )
+
+    counts = report.counts()
+    verb = "изменилось бы" if report.dry_run else "обновлено"
+    console.print(
+        f"[green]✓[/] проверено заметок: {counts['checked']}, {verb}: {counts['updated']} "
+        f"(полей {counts['fields']}, тегов {counts['tags']}, файлов {counts['media']})"
+    )
 
 
 @app.command()
@@ -916,6 +1092,7 @@ def stats(
             "anki_cache": anki_cached,
             "streak_days": streak,
             "total_words": total_words,
+            "db_path": str(cfg.paths.db),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
@@ -933,6 +1110,7 @@ def stats(
         f"🔥 Стрик: {streak} дн." if streak else "Стрик прерван — запушите что-нибудь сегодня"
     )
     console.print(f"{streak_line}   [dim]|[/]   📚 Всего слов: {total_words}")
+    console.print(f"[dim]База: {cfg.paths.db}[/]", soft_wrap=True)
 
 
 @app.command()
@@ -942,14 +1120,23 @@ def doctor(
         None, "--language", "-l", help="Проверить только этот язык (по умолчанию — все вместе)"
     ),
 ) -> None:
-    """Сверить approved/pushed карточки с включёнными enrich/images тумблерами (issue #9).
+    """Сверить approved/pushed карточки с включёнными enrich/images тумблерами (issue #9)
+    и найти карточки любого статуса с date_added не в виде YYYY-MM-DD (issue #82).
 
     Без --language — сводная проверка по всем языкам (см. stats — тот же issue #63 резон)."""
     cfg = _cfg(language)
     db = _open_db(cfg)
 
-    cards = db.get_by_status(Status.APPROVED, language) + db.get_by_status(Status.PUSHED, language)
-    problems = find_inconsistencies(cards, cfg)
+    try:
+        cards = db.get_by_status(Status.APPROVED, language) + db.get_by_status(
+            Status.PUSHED, language
+        )
+    except CorruptCardError as e:
+        # Строку не превратить в Card — остальные проверки без карточек не сделать,
+        # но назвать виноватую можно и без трейсбека.
+        console.print(f"[red]✗[/] {e}")
+        raise typer.Exit(code=1) from e
+    problems = find_malformed_dates(db, language) + find_inconsistencies(cards, cfg)
 
     # Сводка по картинкам (issue #73) — справочные числа, не Inconsistency и не
     # влияют на exit code: failed_no_result дублирует check="images.enabled" из
@@ -967,6 +1154,7 @@ def doctor(
                 {
                     "problems": [p.model_dump() for p in problems],
                     "images": images_summary,
+                    "db_path": str(cfg.paths.db),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -991,9 +1179,65 @@ def doctor(
                 f"не найдено: {images_summary['failed_no_result']}, "
                 f"не существительное: {images_summary['skipped_not_noun']}[/]"
             )
+        console.print(f"[dim]ℹ База: {cfg.paths.db}[/]", soft_wrap=True)
 
     if problems:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def duplicates(
+    as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
+    language: str | None = typer.Option(
+        None, "--language", "-l", help="Искать только в этом языке (по умолчанию — во всех)"
+    ),
+) -> None:
+    """Найти карточки с одним и тем же словом внутри базы (issue #86). Только чтение.
+
+    Группы: «merge» — переводы совпадают (кандидат на слияние), «homonym» — переводы
+    разные (скорее омонимы). Ничего не сливает и не удаляет; код выхода всегда 0.
+    """
+    cfg = _cfg(language)
+    db = _open_db(cfg)
+
+    cards = [c for st in Status for c in db.get_by_status(st, language)]
+    groups = duplicates_mod.find_duplicates(cards)
+    summary = duplicates_mod.summarize(groups)
+
+    if as_json:
+        print(json.dumps([g.to_dict() for g in groups], ensure_ascii=False, indent=2))
+        return
+
+    if not groups:
+        console.print("[green]✓[/] Повторов не найдено")
+        return
+
+    console.print(
+        f"Слов, встречающихся больше одного раза: {summary['words']}   "
+        f"({summary['cards']} карточек)\n"
+        f"  перевод совпадает — кандидат на слияние:  {summary['merge']}\n"
+        f"  перевод различается — вероятные омонимы:  {summary['homonym']}"
+    )
+    for group in groups:
+        merge = group.kind == "merge"
+        table = Table(
+            title=f"{group.word} ({group.language}) — "
+            + ("кандидат на слияние" if merge else "вероятные омонимы"),
+            title_style="yellow" if merge else "cyan",
+        )
+        for col in ("ID", "Слово", "Перевод", "Тема", "Статус", "Источник", "Anki note"):
+            table.add_column(col)
+        for c in group.cards:
+            table.add_row(
+                str(c.id),
+                c.word,
+                c.translation,
+                c.topic or "",
+                c.status.value,
+                c.source or "",
+                str(c.anki_note_id) if c.anki_note_id else "",
+            )
+        console.print(table)
 
 
 @app.command(name="migrate-ids")
@@ -1007,6 +1251,11 @@ def migrate_ids_cmd(
     перезапускать сколько угодно раз: если уже мигрировано — ничего не делает.
     """
     cfg = get_config()
+
+    # Без этой проверки needs_migration() на несуществующем файле отвечает False,
+    # и команда рапортует «уже мигрировано» про базу, которой нет.
+    if not cfg.paths.db.exists():
+        _exit_db_missing(cfg.paths.db)
 
     if not needs_migration(cfg.paths.db):
         if as_json:

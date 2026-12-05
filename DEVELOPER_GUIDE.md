@@ -17,9 +17,12 @@ ankiforgeai ingest topic "еда" --count 10 --level A2   # генерация �
 ankiforgeai ingest url https://...                       # извлечение из страницы
 ankiforgeai review                                        # интерактивный ревью (только в TTY)
 ankiforgeai push                                          # отправка в Anki
-ankiforgeai sync                                          # синхронизация Anki → кэш
+ankiforgeai update --dry-run                              # что дописать в уже отправленные заметки
+ankiforgeai update                                        # пустые поля + недостающие теги, без перезаписи
+ankiforgeai sync                                          # синхронизация Anki → кэш (в Anki не пишет)
 ankiforgeai stats                                         # статистика
-ankiforgeai doctor                                        # сверка enrich/images-тумблеров с данными карточек
+ankiforgeai duplicates                                   # повторы слова внутри базы (только чтение)
+ankiforgeai doctor                                        # сверка enrich/images-тумблеров с данными карточек + date_added не YYYY-MM-DD
 ankiforgeai delete <id> [<id> ...]                        # безвозвратное удаление, номер освобождается
 ankiforgeai migrate-ids                                   # разовая миграция UUID → последовательные ID
 
@@ -49,7 +52,9 @@ src/ankicards/
 ├── cli.py             # Typer CLI — все команды
 ├── llm.py             # LLM-клиент (OpenRouter/Anthropic), load_prompt()
 ├── dedupe.py          # Exact + fuzzy совпадения (rapidfuzz)
-├── doctor.py          # find_inconsistencies() — enrich/images тумблеры vs данные карточек
+├── duplicates.py      # find_duplicates() — повторы слова внутри базы, merge vs homonym
+├── doctor.py          # find_inconsistencies() — enrich/images тумблеры vs данные карточек;
+│                      #   find_malformed_dates() — date_added не YYYY-MM-DD (issue #82)
 ├── migrate_ids.py      # разовая миграция card.id UUID → последовательные int (ankiforgeai migrate-ids)
 ├── setup_wizard.py     # интерактивный мастер `ankiforgeai setup` → пишет config.yaml
 ├── log.py             # structlog (JSON + human)
@@ -67,6 +72,7 @@ src/ankicards/
 ├── anki/
 │   ├── connect.py     # HTTP-клиент к AnkiConnect API
 │   ├── sync.py        # Синхронизация Anki → локальный кэш
+│   ├── update.py      # База → уже отправленные заметки (`ankiforgeai update`)
 │   └── notetype.py    # Note Type, шаблоны, рендеринг — МУЛЬТИЯЗЫЧНЫЙ
 ├── notify/
 │   ├── base.py         # Notifier protocol
@@ -135,7 +141,7 @@ Code Agent Skill в том же репозитории. Второе не упа
 │     └─ examples.py (LLM: пример + перевод)                      │
 │                                                                 │
 │  4. MEDIA (для accepted карточек, если auto_media=True)          │
-│     ├─ edge-tts → {card.id}_nb.mp3 в media/audio/               │
+│     ├─ edge-tts → {card.id}_{lang}.mp3 в media/audio/             │
 │     └─ images.provider → {card.id}.jpg в media/images/ (nouns)  │
 │                                                                 │
 │  5. DB SAVE → status=approved                                   │
@@ -181,6 +187,12 @@ dedupe не перезаписываются обновлениями репоз
 ```yaml
 transcription: practical       # practical (кириллица) | ipa (Международный фонетический алфавит)
 
+anki:
+  deck_name: Norsk             # колода по умолчанию (anki.deck_name профиля языка важнее)
+  deck_rules:                  # раскладка по колодам при push (issue #85), см. ниже
+    - { source: "bildetema:*", deck: Bildetema }
+    - { topic: "kap*", deck: "Norsk::Læreboka" }
+
 ingest:
   level_progress_min_cards: {a1: 250, a2: 500, b1: 1000, b2: 2000, c1: 4000}
     # мин. карточек уровня в Anki для подсказки о переходе на следующий, по уровням.
@@ -216,6 +228,54 @@ images:
 review:
   mode: semiauto                # manual / semiauto / auto
 ```
+
+#### Колоды: `anki.deck_rules`
+
+Колода по умолчанию — `anki.deck_name` из `languages/{code}/language.yaml` (если там
+пусто — из `config.yaml`): одна на язык. Наборы, которые живут в своих колодах
+постоянно (картинный словарь, главы учебника), раскладываются правилами в
+`config.yaml` — пользовательском файле, а не в общем профиле языка
+(`config.DeckRule`, `AnkiConfig.deck_for`/`decks`):
+
+- правило ловит карточку по `source` и/или `topic` — шаблоны fnmatch (`*`, `?`,
+  `[...]`), **с учётом регистра**; заданы оба — должны совпасть оба. Карточка без
+  `topic` под `topic: "*"` не попадает;
+- срабатывает **первое** совпавшее правило; ни одно — колода по умолчанию;
+- необязательный `language: nb` сужает правило до одного профиля. Без него правило
+  действует для всех языков, и его колода входит в `sync` каждого — в базе с
+  несколькими языками это затянет чужие заметки в кэш дедупликации;
+- лишние ключи запрещены (опечатка `tpoic` — ошибка конфига), правило без `source`
+  и без `topic` — тоже ошибка: оно забирало бы все карточки.
+
+Формы `source` (тег `source::` в Anki — часть до первого двоеточия):
+
+| `source` | Откуда | Шаблон |
+|---|---|---|
+| `topic-gen` | `ankiforgeai ingest topic` | `topic-gen` |
+| `url:<адрес>` | `ankiforgeai ingest url` | `url:*` |
+| `manual`, `lesson`, `wordlist-import` | ручные импорты | как есть |
+| `excel`, `excel:<лист>` | импорт таблицы | `excel*` (оба вида) |
+| `bildetema:V0001` | импорт с номером записи | `bildetema:*` |
+
+Источник с суффиксом точным именем не поймать: `source: bildetema` не совпадёт ни с
+одной карточкой.
+
+Что делают с правилами команды:
+
+- `push` считает колоду для каждой карточки, создаёт недостающие и отправляет каждую
+  в свою (колода пишется и в audit_log, `push.details.deck`). `push --deck NAME`
+  перекрывает и правила, и колоду профиля на один запуск.
+- `sync` обходит колоду по умолчанию и колоды всех правил языка. `deck:X` в Anki
+  матчит и подколоды (`deck:Norsk` находит `Norsk::Læreboka`), поэтому заметки
+  склеиваются по note_id — каждая один раз. Заметку, которая пропала из обхода, sync
+  сперва ищет в Anki (`notesInfo`): если она жива — просто ушла из обходимых колод
+  (правило удалили, колоду переименовали), — локальная карточка не удаляется.
+- подсказка об уровне после `push` (`check_level_progress`) считает суммарно по тем
+  же колодам, не по каждой отдельно; разовая `--deck` в подсчёт не входит.
+
+Правила действуют только на новые `push`: уже отправленные заметки Anki сама по
+колодам не перекладывает. Колоду для **другой базы** SQLite лучше брать верхнего
+уровня: `sync` соседней базы с колодой `Norsk` увидит и `Norsk::Что-то`.
 
 ### Секреты (.env)
 
@@ -293,7 +353,8 @@ tts:                         # голоса edge-tts (https://github.com/rany2/e
   default_voice: female
 
 anki:
-  deck_name: MyDeck          # имя колоды в Anki
+  deck_name: MyDeck          # колода по умолчанию для языка; раскладка наборов по
+                             # другим колодам — anki.deck_rules в config.yaml
   note_type: LanguageCard     # универсальное имя Note Type (не менять!)
 
 back_labels:                 # переводы label'ов на ЯЗЫК ПОЛЬЗОВАТЕЛЯ (бэк-сторона карточки)
@@ -431,10 +492,14 @@ CREATE TABLE cards (
     topic           TEXT,                    -- mat, klær, dyr, reise...
     source          TEXT,                    -- nrk, manual, topic-gen, url:...
     image           TEXT,                    -- имя файла (не путь!) напр. {id}.jpg
-    audio           TEXT,                    -- имя файла (не путь!) напр. {id}_nb.mp3
+    audio           TEXT,                    -- имя файла (не путь!) напр. {id}_{lang}.mp3
     tags            TEXT,                    -- JSON list: ["topic::mat", "level::a2"]
     status          TEXT NOT NULL DEFAULT 'pending',  -- pending/review/approved/pushed/skipped/suspended
-    date_added      TEXT NOT NULL,           -- ISO date
+    date_added      TEXT NOT NULL            -- строго YYYY-MM-DD (issue #82)
+                    CHECK (date_added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                                              -- CHECK есть только у баз, созданных после #82:
+                                              -- старые не пересобираются, их плохие строки
+                                              -- показывает `doctor`
     anki_note_id    INTEGER                  -- ID заметки в Anki (заполняется после push)
 );
 
@@ -489,7 +554,7 @@ CREATE TABLE anki_cache (
 3. **Не хардкодить язык** — всё через `get_language()` + `language.yaml`.
 4. **Не хранить пути к файлам в БД** — только имена файлов (`card.image = "abc.jpg"`, не `"media/images/abc.jpg"`).
 5. **Все операции с БД — в транзакциях** через `db.connect()`.
-6. **Имена медиа-файлов детерминированы:** `{card.id}_nb.mp3`, `{card.id}.jpg`.
+6. **Имена медиа-файлов детерминированы:** `{card.id}_{card.language}.mp3`, `{card.id}.jpg`.
 7. **Source of truth = Anki**, не SQLite. SQLite — staging + audit + кэш.
 8. **Норвежский — только Bokmål (`nb`)**. Остальные языковые профили (`de`/`en`/`es`) полностью
    реализованы и независимы друг от друга; Nynorsk можно добавить так же — отдельным `language.yaml`
@@ -510,6 +575,7 @@ CREATE TABLE anki_cache (
 | Жирный текст не работает в Telegram | parse_mode: Markdown не совместим с некоторыми символами | Использовать HTML-теги или экранировать спецсимволы |
 | 8 из 10 слов уходят в review | Порог `fuzzy_threshold_auto` слишком низкий | Поднять в `config.yaml` (рекомендуется 82) |
 | Картинки не генерируются | `only_for_pos: [noun]` — только для существительных | Проверить POS карточки |
+| `✗ Базы нет: <путь>` или `stats` показывает нули там, где карточки есть | Корень проекта не тот: код импортирован из другого checkout'а (воркдерево, `PYTHONPATH`, editable-установка) | Путь к базе — в `stats`/`doctor`; задать `ANKIFORGEAI_ROOT=<корень с config.yaml>`. `ankiforgeai init` — только если базы действительно ещё нет |
 
 ---
 
@@ -677,6 +743,14 @@ git reset --hard origin/dev     # переключиться на перепис
 `PROJECT_ROOT`/`languages_dir()` с фоллбэком на данные, вшитые в пакет, если рядом с кодом нет
 папки `languages/` — то есть при обычном dev-чекауте ничего не меняется, а при `pip install`
 пакет сам находит свои языковые профили и промпты вместо репо-путей.
+
+Порядок выбора `PROJECT_ROOT` (issue #83): переменная окружения `ANKIFORGEAI_ROOT`, если задана;
+иначе checkout, из которого импортирован пакет (рядом с `src/` есть `languages/`); иначе cwd
+(установка из PyPI). Второй вариант привязывает `config.yaml`, `.env`, `data/` и `media/` к
+исходникам, а не к cwd — код из воркдерева (`PYTHONPATH=<worktree>/src`) работает с базой
+воркдерева, откуда бы его ни запустили. Если в cwd лежит свой `config.yaml`, а корень другой,
+любая команда пишет об этом в stderr. Отсутствующую базу создаёт только `ankiforgeai init`
+(и `setup` через него), остальные команды останавливаются с путём в сообщении.
 
 Проверить локально перед релизом:
 

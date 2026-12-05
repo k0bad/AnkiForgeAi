@@ -8,6 +8,8 @@
 - modelNames / modelFieldNames / createModel / updateModelTemplates / updateModelStyling
 - addNote / updateNoteFields / deleteNotes
 - findNotes / notesInfo
+- multi  — несколько actions одним HTTP-запросом; `ankiforgeai update` шлёт через
+  него updateNoteFields и addTags сразу на кусок заметок
 - findCards / cardsInfo  — данные о повторениях (interval/reps), не про заметки
 - storeMediaFile  — загрузить mp3/jpg в collection.media
 """
@@ -15,8 +17,9 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
@@ -24,14 +27,46 @@ from .._net import http_retry
 from ..config import Config, resolve_anki_profile
 from ..log import get_logger
 
+if TYPE_CHECKING:
+    from ..models import Card
+
 logger = get_logger(__name__)
 
 ANKI_CONNECT_VERSION = 6
 DEFAULT_TIMEOUT = 30.0
 
 
+# Так Anki отвечает на addNote, когда в колоде уже есть заметка с тем же первым полем
+# (Word): "cannot create note because it is a duplicate". Омонимы (tre, vest, bolle)
+# упираются именно в это — см. issue #84.
+DUPLICATE_NOTE_MARKER = "duplicate"
+
+
 class AnkiConnectError(Exception):
     """Ошибка от AnkiConnect или сетевая."""
+
+
+class AnkiDuplicateNoteError(AnkiConnectError):
+    """addNote отклонён проверкой дубликатов первого поля: заметка с таким Word уже есть.
+
+    Подкласс AnkiConnectError — старые `except AnkiConnectError` его по-прежнему ловят."""
+
+
+async def search_decks(
+    find: Callable[[str], Awaitable[list[int]]], decks: Iterable[str], query: str = ""
+) -> list[int]:
+    """Выполнить поиск (find_notes или find_cards) по каждой колоде и склеить без повторов.
+
+    `deck:X` в Anki матчит и подколоды: при колодах `Norsk` и `Norsk::Læreboka`
+    заметка из второй приходит из обоих запросов — и считается один раз.
+    Порядок — как пришло, первое появление.
+    """
+    found: dict[int, None] = {}
+    for deck in dict.fromkeys(decks):
+        full = f'deck:"{deck}" {query}'.strip()
+        for item_id in await find(full):
+            found.setdefault(int(item_id), None)
+    return list(found)
 
 
 class AnkiConnect:
@@ -42,13 +77,21 @@ class AnkiConnect:
     ) -> None:
         profile = resolve_anki_profile(cfg)
         self.url = profile.url
-        # deck — разовая подмена колоды на один запуск (`push --deck`). Постоянная
-        # живёт в languages/{code}/language.yaml, но это файл общего профиля языка:
-        # отправить один набор карточек в отдельную колоду, не переписав его для
-        # всех, иначе было нечем.
+        # deck — разовая подмена колоды на один запуск (`push --deck`): перекрывает
+        # и колоду профиля языка, и правила anki.deck_rules — все карточки этого
+        # запуска идут в неё. Пустая строка — «не задано».
         self.deck = deck or profile.deck_name
+        self._deck_override = deck or None
+        self._profile = profile
         self.note_type = profile.note_type
         self._timeout = timeout
+
+    def deck_for(self, card: Card) -> str:
+        """Колода, в которую идёт карточка: `--deck`, если задан, иначе первое
+        совпавшее правило anki.deck_rules, иначе колода профиля языка."""
+        if self._deck_override:
+            return self._deck_override
+        return self._profile.deck_for(source=card.source, topic=card.topic, language=card.language)
 
     @http_retry
     async def _post(self, payload: dict[str, Any]) -> Any:
@@ -72,6 +115,8 @@ class AnkiConnect:
             raise AnkiConnectError(f"Malformed AnkiConnect response for {action}: {data!r}")
         if data["error"] is not None:
             logger.warning("anki.error", action=action, error=data["error"])
+            if action == "addNote" and DUPLICATE_NOTE_MARKER in str(data["error"]).lower():
+                raise AnkiDuplicateNoteError(f"AnkiConnect error on {action}: {data['error']}")
             raise AnkiConnectError(f"AnkiConnect error on {action}: {data['error']}")
         return data["result"]
 
@@ -80,11 +125,12 @@ class AnkiConnect:
     async def deck_names(self) -> list[str]:
         return cast(list[str], await self._call("deckNames"))
 
-    async def ensure_deck(self) -> None:
-        """Создать deck, если не существует."""
-        existing = await self.deck_names()
-        if self.deck not in existing:
-            await self._call("createDeck", deck=self.deck)
+    async def ensure_deck(self, *decks: str) -> None:
+        """Создать колоды, которых ещё нет; без аргументов — self.deck."""
+        existing = set(await self.deck_names())
+        for deck in dict.fromkeys(decks or (self.deck,)):
+            if deck not in existing:
+                await self._call("createDeck", deck=deck)
 
     # ───────────── Model / Note Type ─────────────
 
@@ -136,10 +182,12 @@ class AnkiConnect:
 
     # ───────────── Notes ─────────────
 
-    async def add_note(self, fields: dict[str, str], tags: list[str]) -> int:
-        """Добавить заметку, вернуть note_id."""
+    async def add_note(
+        self, fields: dict[str, str], tags: list[str], deck: str | None = None
+    ) -> int:
+        """Добавить заметку в deck (по умолчанию self.deck), вернуть note_id."""
         note = {
-            "deckName": self.deck,
+            "deckName": deck or self.deck,
             "modelName": self.note_type,
             "fields": fields,
             "tags": tags,
@@ -156,6 +204,38 @@ class AnkiConnect:
             note={"id": note_id, "fields": fields},
         )
 
+    async def multi(
+        self, actions: list[tuple[str, dict[str, Any]]]
+    ) -> list[tuple[Any, str | None]]:
+        """Выполнить несколько actions одним HTTP-запросом; вернуть (result, error)
+        на каждый — в том же порядке.
+
+        Ошибка одного action не роняет вызов целиком: AnkiConnect выполняет
+        остальные и кладёт текст ошибки в соответствующий элемент, а решать, что с
+        ней делать, остаётся вызывающему (одна битая заметка не должна отменять
+        запись в остальные). AnkiConnectError — только если не удался сам запрос.
+
+        version проставляется каждому вложенному action явно: без него AnkiConnect
+        отвечает на него в старом формате v4 — голым результатом, без поля error.
+        """
+        if not actions:
+            return []
+        payload = [
+            {"action": action, "version": ANKI_CONNECT_VERSION, "params": params}
+            for action, params in actions
+        ]
+        raw = await self._call("multi", actions=payload)
+        if not isinstance(raw, list) or len(raw) != len(actions):
+            raise AnkiConnectError(f"Malformed AnkiConnect response for multi: {raw!r}")
+        results: list[tuple[Any, str | None]] = []
+        for item in raw:
+            if isinstance(item, dict) and "error" in item and "result" in item:
+                error = item["error"]
+                results.append((item["result"], None if error is None else str(error)))
+            else:
+                results.append((item, None))
+        return results
+
     async def delete_notes(self, note_ids: list[int]) -> None:
         await self._call("deleteNotes", notes=note_ids)
 
@@ -164,7 +244,10 @@ class AnkiConnect:
         return cast(list[int], await self._call("findNotes", query=query))
 
     async def notes_info(self, note_ids: list[int]) -> list[dict]:
-        """Получить детали заметок (поля, теги)."""
+        """Получить детали заметок (поля, теги).
+
+        На id, которого в коллекции уже нет, AnkiConnect отдаёт пустой словарь на
+        его месте, а не ошибку на весь запрос."""
         if not note_ids:
             return []
         return cast(list[dict], await self._call("notesInfo", notes=note_ids))

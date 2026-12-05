@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from ankicards import config as config_module
 from ankicards import setup_wizard
 from ankicards.anki.connect import AnkiConnectError
 from ankicards.config import (
@@ -113,7 +114,7 @@ def _make_config(tmp_path: Path, language: str = "nb") -> Config:
     )
 
 
-def _noop_init() -> None:
+def _noop_init(language: str | None = None) -> None:
     pass
 
 
@@ -229,7 +230,7 @@ def test_generate_first_card_note_type_missing_falls_back(
 def test_generate_first_card_unexpected_exception_is_caught(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def boom() -> None:
+    def boom(language: str | None = None) -> None:
         raise RuntimeError("disk full")
 
     monkeypatch.setattr("ankicards.cli.init", boom)
@@ -353,3 +354,39 @@ def test_generate_first_card_backfills_legacy_rows_with_configured_language(
     card = db.get_by_id(1)
     assert card is not None
     assert card.language == "de"  # not the hardcoded "nb" fallback
+
+
+def test_generate_first_card_runs_real_init_and_creates_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (issue #83): setup calls cli.init as a plain function, bypassing
+    typer, so an omitted `language` arrived as the typer.Option(...) object itself
+    — truthy, so _cfg() took it for a language code and init crashed before creating
+    the DB. Every other test here stubs init out, which is how that went unnoticed.
+    Since commands other than init no longer create a missing DB, init is the one
+    that has to work here."""
+    cfg = _make_config(tmp_path)
+
+    class OfflineAnki:
+        def __init__(self, cfg: Any, deck: str | None = None) -> None:
+            pass
+
+        async def ensure_deck(self) -> None:
+            raise AnkiConnectError("offline")
+
+    async def fake_ingest_empty(
+        topic: str, count: int, level: str, exclude_words: list[str]
+    ) -> list[Card]:
+        return []
+
+    monkeypatch.setattr("ankicards.cli.AnkiConnect", OfflineAnki)
+    monkeypatch.setattr("ankicards.ingest.topic.ingest_by_topic", fake_ingest_empty)
+    config_module.set_config_override(cfg)
+    try:
+        result = setup_wizard._generate_first_card(3)
+    finally:
+        config_module.clear_config_override()
+
+    assert "couldn't generate" not in result
+    assert "no cards" in result
+    assert cfg.paths.db.is_file()

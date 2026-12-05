@@ -1,6 +1,6 @@
 ---
 name: ankiforgeai
-description: Drive the ankiforgeai CLI (vocabulary ingest → dedupe → review → push to Anki) in this repo without a human terminal. Use whenever the user asks to add/generate vocabulary words, check pending/review cards, accept/reject/edit cards, push to Anki, or check pipeline status — including Russian requests like "сгенерируй слов", "покажи что на ревью", "запушь в анки", "прими карточку X".
+description: Drive the ankiforgeai CLI (vocabulary ingest → dedupe → review → push to Anki) in this repo without a human terminal. Use whenever the user asks to add/generate vocabulary words, check pending/review cards, accept/reject/edit cards, push to Anki, update already-pushed notes, or check pipeline status — including Russian requests like "сгенерируй слов", "покажи что на ревью", "запушь в анки", "обнови карточки в анки", "прими карточку X".
 ---
 
 # ankiforgeai CLI
@@ -53,19 +53,51 @@ ankiforgeai review resume  <id> [<id> ...]          # → status=review again (u
 ankiforgeai review edit    <id> -f word=... -f translation=... -f example=... -f example_translation=...
 
 # 4. Push approved cards to Anki (requires Anki running with AnkiConnect on :8765)
-ankiforgeai push --json   # → {"pushed": N, "level_hints": [...]}
+ankiforgeai push --json   # → {"pushed": N, "level_hints": [...],
+                          #    "duplicates": [{"id", "word"}], "failures": [{"id", "word", "error"}]}
+# duplicates = cards NOT sent because the deck already has a note with that Word (homonyms
+# like tre/vest/bolle, issue #84); failures = any other AnkiConnect/network error. Both
+# kinds stay `approved` — tell the user which words are stuck and why.
+# Each card goes to its own deck: the first matching rule in config.yaml → anki.deck_rules
+# (by source/topic glob, e.g. source "bildetema:*" → Bildetema, topic "kap*" →
+# Norsk::Læreboka), otherwise the language profile's deck. Missing decks are created.
+# `--deck NAME` sends the whole run to NAME instead — only when the user asks for it.
 # level_hints is [] unless a level has enough cards in Anki AND most of them are already
 # well-reviewed (mature intervals) — each hint means "this level is solid, consider the
 # next one". If non-empty, tell the user in chat which level and what's next.
 
-# 5. Refresh local dedupe cache from Anki (run after manual edits in Anki itself)
-ankiforgeai sync --json   # → {"synced": N}
+# 5. Carry fields filled after push into the existing Anki notes. `push` never revisits
+#    a note and `enrich ...` keeps card status, so e.g. `enrich topics --status pushed`
+#    only changes SQLite until this runs. Always --dry-run first and show the user.
+ankiforgeai update --dry-run --json   # then without --dry-run; --limit N for a trial run
+# → {"dry_run": bool,
+#    "summary": {"checked", "updated", "fields", "tags", "media", "missing_media",
+#                "topic_mismatch", "missing_notes", "failed"},
+#    "notes": [{"card_id", "note_id", "word", "fields": [names], "tags": [added],
+#               "media": [{"field", "file", "stored"}], "missing_media": [{"field", "file", "kind"}],
+#               "topic_mismatch": {"card", "anki_tags", "anki_field"} | null,
+#               "errors": [...], "written": bool}],
+#    "missing_notes": [{"card_id", "note_id", "word"}]}
+# Only fills fields EMPTY in the note and adds MISSING tags — never overwrites a filled field
+# or removes a tag (the user may have edited the note in Anki). topic_mismatch = the note
+# already has a different topic; it's left alone — tell the user, don't "fix" it yourself.
+# missing_media = file not on disk, field left empty. missing_notes = deleted in Anki;
+# nothing changed (run `sync` to reconcile). Card status never changes.
+
+# 6. Refresh local dedupe cache from Anki (run after manual edits in Anki itself).
+#    One-way only: Anki → local DB; it never writes to Anki.
+ankiforgeai sync --json   # → {"synced": N}  (default deck + every anki.deck_rules deck)
 
 # Status check anytime
-ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N}
+ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N, "streak_days": N, "total_words": N, "db_path": "..."}
 
-# Consistency check (approved/pushed cards vs enrich/images config toggles)
-ankiforgeai doctor --json  # → JSON array of problems, [] = clean; exit 1 if any found
+# Consistency check (approved/pushed cards vs enrich/images config toggles, plus
+# cards of any status whose date_added isn't YYYY-MM-DD — check "date_added", the
+# reason holds the UPDATE that fixes it; show it to the user, don't run it yourself)
+ankiforgeai doctor --json  # → {"problems": [...], "images": {...}, "db_path": "..."}; problems [] = clean; exit 1 if any found
+
+# Duplicates already inside the base (read-only, exit 0 always)
+ankiforgeai duplicates --json  # → JSON array of groups: {"language","word","kind": "merge"|"homonym","cards":[{id,word,translation,topic,status,source,anki_note_id}]}; --language/-l to narrow
 ```
 
 ## Typical end-to-end flow
@@ -102,6 +134,13 @@ sqlite3 data/ankicards.db "SELECT details FROM audit_log WHERE card_id='<id>' AN
 Note Type creation, needs Anki open) are one-time/rare — safe to ask the user to run
 these themselves rather than scripting around them. `.env` holds secrets: never read
 it, never print values loaded from it (see CLAUDE.md → Security).
+
+A command that stops with `✗ Базы нет: <path>` (exit 1), or counts that are
+unexpectedly zero, usually means the wrong project root rather than an empty
+vocabulary: `ankiforgeai` reads `config.yaml` and `data/` from the checkout its code
+came from, or from `ANKIFORGEAI_ROOT` if set (see CLAUDE.md → Config). Show the user
+the path (`stats --json` → `db_path`) and ask; don't run `init` to make the error go
+away — that creates an empty base in the wrong place.
 
 ## Full architecture
 

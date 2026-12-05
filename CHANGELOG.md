@@ -5,6 +5,50 @@ All notable changes to AnkiForgeAI will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `ANKIFORGEAI_ROOT` environment variable pins the project root — where `config.yaml`,
+  `.env`, `data/` and `media/` are looked up — ahead of the old inference. That inference
+  took the checkout the package was imported from, not the directory the command ran in,
+  so worktree code (`PYTHONPATH=<worktree>/src`, or an editable install pointing at
+  another checkout) silently read the worktree's config and base. Every command now also
+  warns on stderr when the current directory holds a `config.yaml` it is not reading.
+  `stats` and `doctor` print the DB path (`db_path` in their `--json`; existing keys
+  unchanged), and so does `--dry-run`. Closes #83.
+- `ankiforgeai update` — carries into already-pushed Anki notes what the DB learned
+  after `push` (issue #80). `push` creates a note once and never revisits it, `sync`
+  only goes Anki → DB, and the `enrich` commands deliberately keep card status — so
+  forms, a topic, a pronunciation or an example found for a pushed card stayed in
+  SQLite and never reached the deck, where they are actually looked at.
+  The defaults are additive only, because the note may have been edited in Anki and
+  Anki is the source of truth: a field is written only when it is empty in the note
+  (by Anki's own definition, so a `<br>` left by the editor counts as empty) and
+  filled in the DB; a filled field is never overwritten. Tags from `auto_tags()` are
+  added when missing and none are removed. A note whose topic in Anki (`topic::` tag
+  or Topic field) differs from the card's is listed as a mismatch and left alone,
+  tag and field both — a second topic tag or a field arguing with the tag would be
+  worse than either. Audio and image are uploaded the same way `push` does
+  (`deleteExisting: false`) and the note gets the name Anki returned; a file missing
+  on disk leaves the field empty and is reported. Notes deleted in Anki are reported
+  and nothing changes for them. Card status never changes; each updated card gets one
+  `anki_update` audit_log entry. Reads go `notesInfo` per chunk and writes one `multi`
+  per chunk, not a request per field. `--dry-run`, `--limit N` (notes that actually
+  change, so a trial run on a mostly up-to-date deck still shows something), `--json`,
+  `--language`.
+- `anki.deck_rules` in `config.yaml` — permanent deck routing for `push` (#85). One deck
+  per language profile was not enough: a base holds sets that live in different decks
+  for good (textbook chapters, a picture dictionary), and `push --deck` only separates
+  them one run at a time. A rule matches a card on `source` and/or `topic` —
+  case-sensitive fnmatch globs, both must match when both are given — and the first
+  match wins; no match keeps the profile's deck. `{ source: "bildetema:*", deck:
+  Bildetema }` needs the glob: imported sources carry a per-record suffix, so an exact
+  `bildetema` matches nothing. An optional `language:` scopes a rule to one profile.
+  Unknown keys and a rule with neither `source` nor `topic` are config errors. `push`
+  creates every missing deck and records each card's deck in the audit log;
+  `push --deck` still overrides everything for one run. `sync` and the level hint after
+  `push` now cover the default deck plus every rule deck, counting a note once even
+  though `deck:Norsk` also matches `Norsk::Læreboka`. And `sync` no longer takes a note
+  that merely left the synced decks — a rule removed, a deck renamed — for one deleted
+  in Anki: it asks `notesInfo` first, so dropping a rule cannot delete that deck's
+  cards locally and free their ids.
 - `ankiforgeai enrich topics` — sorts cards into topics, which is where the `topic::`
   Anki tag comes from. Cards imported from a picture dictionary get theirs for free
   (such a source keeps its own tree, `dyr::fugler`), but a word typed in from a lesson or a
@@ -68,6 +112,12 @@ All notable changes to AnkiForgeAI will be documented in this file.
   review. Re-accepting a card neither duplicates the tag nor rewrites the first date.
 
 ### Changed
+- Only `ankiforgeai init` (and `setup`, through it) creates a missing local DB. Every
+  other command now stops with exit code 1, naming the path it looked at and pointing at
+  `init`, instead of quietly creating an empty schema there — which, at the wrong path,
+  reported "0 cards" and left a stray `data/ankicards.db` behind. `migrate-ids` no longer
+  reports "already migrated" for a base that does not exist. `Database()` keeps creating
+  by default; the CLI opens with `create=False`.
 - Dedupe now strips indefinite articles as well as the infinitive marker before
   comparing words, and the list lives in the language profile (`lemma_prefixes` in
   `languages/{code}/language.yaml`; `nb`: `å en ei et ei/en`). A textbook word list
@@ -109,6 +159,27 @@ All notable changes to AnkiForgeAI will be documented in this file.
 - `Database.update_card()` now writes the `tags` column. It never did, so any tag added
   after ingest — the `verified` one above included — was silently dropped on the next
   save.
+- `Database.insert_card()`/`update_card()` derive their column lists from
+  `Card.model_fields` instead of hand-written SQL (#81). The UPDATE list had fallen
+  behind the model three times — `pos`, `topic`, `image_query`, each written by a later
+  enrich stage and each silently lost, with nothing failing. `update_card` now saves
+  every field except `id`, `language`, `source` and `date_added`, which are fixed at
+  creation; that also covers `word`, `level` and `anki_note_id`, which it never wrote.
+  `tests/test_db_roundtrip.py` fills every Card field and checks it survives
+  insert → read and update → read, so a field added to `Card` without a column, or
+  without a read in `_row_to_card`, fails the suite by name.
+- A malformed `cards.date_added` no longer takes every command down with it (#82). A
+  timestamp such as `2026-08-17T19:10:51.318000+00:00` was written without complaint —
+  the model does not validate assignment, and `datetime` is a subclass of `date` — and
+  then `date.fromisoformat` raised inside `get_by_status`, so `stats`, `doctor`,
+  `review` and `push` all failed with a bare `ValueError` naming neither the card nor
+  the value. Now `insert_card` writes a datetime or timestamp string as its date and
+  rejects anything unparseable with a `ValueError` naming the card; reading accepts a
+  timestamp, and a truly unparseable value raises `db.CorruptCardError` with the card id
+  and the value. New bases get a `CHECK` that the column matches
+  `[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]`; existing tables are not rebuilt. `ankiforgeai doctor` reports such rows on any status
+  (check `date_added`), with the `UPDATE` that fixes each one in the reason, and names
+  an unreadable card instead of printing a traceback.
 - `run_ingest_pipeline()` gained `on_accepted` (runs right after INSERT, where cards
   first have an id and therefore deterministic media filenames) and `force_review`
   (accepted cards stay in `review` instead of `approved`).
@@ -128,6 +199,13 @@ All notable changes to AnkiForgeAI will be documented in this file.
   `{"problems": [...], "images": {...}}` instead of a bare list — so `doctor` no longer
   looks clean just because it found zero *inconsistencies* when many nouns simply never
   got a picture. Closes #73 (part 2).
+
+### Fixed
+- `ankiforgeai setup` never actually ran `init` before generating the first cards. It
+  calls `init` as a plain function, bypassing typer, so the omitted `--language` arrived
+  as the `typer.Option(...)` object itself; that is truthy, was taken for a language code,
+  and `init` crashed before creating the DB or the Note Type. The wizard caught it and
+  reported "couldn't generate cards yet". Every test stubbed `init` out, so none saw it.
 
 ## [0.5.0] — 2026-08-18
 

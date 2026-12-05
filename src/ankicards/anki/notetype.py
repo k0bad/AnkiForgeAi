@@ -401,6 +401,13 @@ def field_names() -> list[str]:
     return [f.name for f in _active_fields()]
 
 
+def field_sources() -> dict[str, str]:
+    """Имя поля → его источник данных (NoteFieldDef.source). Имена полей задаются
+    в language.yaml, поэтому «какое поле — аудио» узнаётся по источнику
+    (audio_html), а не по имени `Audio`."""
+    return {f.name: f.source for f in _active_fields()}
+
+
 def diff_fields(anki_fields: list[str]) -> tuple[list[str], list[str]]:
     """(missing_in_anki, extra_in_anki) — сравнение реальных полей Note Type в Anki
     (AnkiConnect.model_field_names) со схемой в коде (anki.fields в language.yaml).
