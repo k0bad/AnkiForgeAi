@@ -201,9 +201,40 @@ ankiforgeai doctor
 ankiforgeai delete <id> [<id> ...]
 ```
 
-## Using with Claude Code
+## Agent Skill: cards without the CLI or an API key
 
-This repo ships two things: the `ankiforgeai` CLI above (what `pip install ankiforgeai` gets you),
+[`skills/ankiforgeai/`](skills/ankiforgeai/SKILL.md) is a self-contained
+[Agent Skill](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) for Claude Code, Codex, Cursor and other agents. The agent
+writes the cards itself (translation, grammar forms, an example, pronunciation) following the
+same language profiles and prompt rules as the CLI. A bundled script then builds an Anki `.apkg`
+deck with the same card design, and can add edge-tts audio or import the deck straight into a
+running Anki via AnkiConnect. It needs no database, no `config.yaml` and no LLM key: just Python
+3.10+ and `genanki` (installed automatically with `uv run`).
+
+Install it with any of these:
+
+```bash
+npx skills add k0bad/AnkiForgeAi                 # skills.sh CLI: Claude Code, Codex, Cursor, …
+```
+
+```text
+/plugin marketplace add k0bad/AnkiForgeAi         # inside Claude Code
+/plugin install ankiforgeai@ankiforgeai
+```
+
+On claude.ai, zip the `skills/ankiforgeai` folder and upload it as a custom skill. AnkiConnect
+import works only where the agent runs on your own machine.
+
+Then ask, for example: *"Make 20 Norwegian A2 cards about food with audio"*.
+
+The skill carries generated copies of `languages/`, `prompts/` and the note type from
+`src/ankicards/anki/notetype.py`, because skill installers copy only the skill folder. After
+editing any of those, run `python scripts/export_skill_assets.py`; CI fails while the copies are
+stale.
+
+## Using with Claude Code (CLI skill)
+
+This repo ships the `ankiforgeai` CLI above (what `pip install ankiforgeai` gets you)
 and a [Claude Code Agent Skill](.claude/skills/ankiforgeai/SKILL.md) checked into git alongside it.
 When [Claude Code](https://claude.com/claude-code) works inside this directory it auto-loads
 `SKILL.md` and drives the same CLI non-interactively — `--json` output, `review accept/skip/suspend/
@@ -309,7 +340,9 @@ src/ankicards/
 
 languages/                 # Language profiles (YAML + prompts)
 prompts/                   # Default prompts
-scripts/                   # daily_topic, run_images
+skills/ankiforgeai/        # Self-contained Agent Skill: SKILL.md, build_deck.py, generated assets
+.claude-plugin/            # Claude Code plugin marketplace manifest for the skill
+scripts/                   # daily_topic, run_images, export_skill_assets
 tests/
 data/                      # DB, logs (gitignored)
 media/                     # Audio, images (gitignored)

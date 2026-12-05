@@ -1,0 +1,13 @@
+{
+  "name": "ankiforgeai",
+  "version": "0.6.0",
+  "description": "Make Anki vocabulary cards (translation, grammar forms, example, pronunciation, optional audio) for Norwegian, German, English or Spanish and export them as an .apkg deck or import them into a running Anki.",
+  "author": {
+    "name": "k0bad",
+    "url": "https://github.com/k0bad"
+  },
+  "homepage": "https://github.com/k0bad/AnkiForgeAi",
+  "repository": "https://github.com/k0bad/AnkiForgeAi",
+  "license": "MIT",
+  "keywords": ["anki", "flashcards", "vocabulary", "language-learning", "spaced-repetition"]
+}
