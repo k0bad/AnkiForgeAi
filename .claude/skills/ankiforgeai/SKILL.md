@@ -53,7 +53,11 @@ ankiforgeai review resume  <id> [<id> ...]          # → status=review again (u
 ankiforgeai review edit    <id> -f word=... -f translation=... -f example=... -f example_translation=...
 
 # 4. Push approved cards to Anki (requires Anki running with AnkiConnect on :8765)
-ankiforgeai push --json   # → {"pushed": N, "level_hints": [...]}
+ankiforgeai push --json   # → {"pushed": N, "level_hints": [...],
+                          #    "duplicates": [{"id", "word"}], "failures": [{"id", "word", "error"}]}
+# duplicates = cards NOT sent because the deck already has a note with that Word (homonyms
+# like tre/vest/bolle, issue #84); failures = any other AnkiConnect/network error. Both
+# kinds stay `approved` — tell the user which words are stuck and why.
 # level_hints is [] unless a level has enough cards in Anki AND most of them are already
 # well-reviewed (mature intervals) — each hint means "this level is solid, consider the
 # next one". If non-empty, tell the user in chat which level and what's next.

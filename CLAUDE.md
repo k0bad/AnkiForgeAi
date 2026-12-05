@@ -37,7 +37,9 @@ ankiforgeai enrich examples        # догон примера с перевод
                            # продолжает с того же места. --chunk N (размер батча),
                            # --limit N (пробный прогон), --status, --dry-run.
                            # Статус карточки не меняют — это дозаполнение полей
-ankiforgeai push
+ankiforgeai push            # итог делит не отправленное на «в колоде уже есть заметка с таким Word»
+                            # (омонимы, #84; audit-действие push_duplicate) и прочие ошибки (push_failed);
+                            # --json: + duplicates / failures. Карточки остаются approved
 ankiforgeai sync
 ankiforgeai stats
 ankiforgeai doctor          # consistency check: enrich/images config toggles vs actual card data

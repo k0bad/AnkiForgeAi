@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ankicards.anki.connect import AnkiConnect
+from ankicards.anki.connect import AnkiConnect, AnkiConnectError, AnkiDuplicateNoteError
 from ankicards.anki.notetype import _get_note_type_name
 from ankicards.config import (
     AnkiConfig,
@@ -27,7 +27,7 @@ from ankicards.config import (
 )
 from ankicards.db import Database
 from ankicards.models import POS, Card, Status
-from ankicards.pipeline import NoteTypeMissingError, push_approved
+from ankicards.pipeline import NoteTypeMissingError, PushReport, push_approved
 
 
 def _make_config(tmp_path: Path) -> Config:
@@ -227,3 +227,74 @@ async def test_push_does_not_ask_anki_to_overwrite_existing_media(tmp_path: Path
 
     assert sent["action"] == "storeMediaFile"
     assert sent["params"]["deleteExisting"] is False
+
+
+class _RejectingAnki(_FakeAnki):
+    """Двойник, у которого add_note отвечает по слову: дубликат, сеть или успех."""
+
+    def __init__(self, models: list[str], duplicates: set[str], broken: set[str]) -> None:
+        super().__init__(models)
+        self._duplicates = duplicates
+        self._broken = broken
+
+    async def add_note(self, fields: dict, tags: list[str]) -> int:
+        word = fields["Word"]
+        if word in self._duplicates:
+            raise AnkiDuplicateNoteError(
+                "AnkiConnect error on addNote: cannot create note because it is a duplicate"
+            )
+        if word in self._broken:
+            raise AnkiConnectError("HTTP error calling addNote: boom")
+        return await super().add_note(fields, tags)
+
+
+async def test_push_reports_duplicates_and_other_failures_separately(
+    tmp_path: Path, db: Database
+) -> None:
+    """Issue #84: омоним отклоняется проверкой дубликатов первого поля. Это не должно
+    выглядеть как сетевой сбой: отдельное audit-действие, отдельный список в отчёте;
+    карточки остаются approved."""
+    cfg = _make_config(tmp_path)
+    cards = {}
+    for word in ("hus", "tre", "bil"):
+        card = Card(language="nb", word=word, pos=POS.NOUN, translation="x", status=Status.APPROVED)
+        db.insert_card(card)
+        cards[word] = card
+
+    anki = _RejectingAnki([_get_note_type_name()], duplicates={"tre"}, broken={"bil"})
+    report = PushReport()
+    count = await push_approved(db, anki, cfg, report)  # type: ignore[arg-type]
+
+    assert count == 1
+    assert report.duplicates == [{"id": cards["tre"].id, "word": "tre"}]
+    assert len(report.failures) == 1
+    assert report.failures[0]["word"] == "bil"
+    assert "boom" in report.failures[0]["error"]
+
+    assert db.get_by_id(cards["hus"].id).status == Status.PUSHED  # type: ignore[union-attr]
+    for word in ("tre", "bil"):
+        assert db.get_by_id(cards[word].id).status == Status.APPROVED  # type: ignore[union-attr]
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT action, details FROM audit_log WHERE action IN "
+            "('push_duplicate', 'push_failed') ORDER BY action"
+        ).fetchall()
+    assert [r[0] for r in rows] == ["push_duplicate", "push_failed"]
+    assert '"tre"' in rows[0][1]
+
+
+async def test_connect_raises_duplicate_error_only_for_add_note_duplicates() -> None:
+    cfg = Config.model_construct()
+    anki = AnkiConnect.__new__(AnkiConnect)
+
+    async def post(payload: dict) -> dict:
+        return {"result": None, "error": "cannot create note because it is a duplicate"}
+
+    anki._post = post  # type: ignore[method-assign]
+    with pytest.raises(AnkiDuplicateNoteError):
+        await anki._call("addNote", note={})
+    with pytest.raises(AnkiConnectError) as exc:
+        await anki._call("findNotes", query="x")
+    assert not isinstance(exc.value, AnkiDuplicateNoteError)
+    del cfg
