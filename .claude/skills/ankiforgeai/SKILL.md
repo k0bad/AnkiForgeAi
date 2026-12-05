@@ -58,6 +58,10 @@ ankiforgeai push --json   # → {"pushed": N, "level_hints": [...],
 # duplicates = cards NOT sent because the deck already has a note with that Word (homonyms
 # like tre/vest/bolle, issue #84); failures = any other AnkiConnect/network error. Both
 # kinds stay `approved` — tell the user which words are stuck and why.
+# Each card goes to its own deck: the first matching rule in config.yaml → anki.deck_rules
+# (by source/topic glob, e.g. source "bildetema:*" → Bildetema, topic "kap*" →
+# Norsk::Læreboka), otherwise the language profile's deck. Missing decks are created.
+# `--deck NAME` sends the whole run to NAME instead — only when the user asks for it.
 # level_hints is [] unless a level has enough cards in Anki AND most of them are already
 # well-reviewed (mature intervals) — each hint means "this level is solid, consider the
 # next one". If non-empty, tell the user in chat which level and what's next.
@@ -82,7 +86,7 @@ ankiforgeai update --dry-run --json   # then without --dry-run; --limit N for a 
 
 # 6. Refresh local dedupe cache from Anki (run after manual edits in Anki itself).
 #    One-way only: Anki → local DB; it never writes to Anki.
-ankiforgeai sync --json   # → {"synced": N}
+ankiforgeai sync --json   # → {"synced": N}  (default deck + every anki.deck_rules deck)
 
 # Status check anytime
 ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N, "streak_days": N, "total_words": N, "db_path": "..."}

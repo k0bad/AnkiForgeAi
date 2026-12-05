@@ -848,18 +848,18 @@ def enrich_topics_cmd(
 @app.command()
 def push(
     deck: str | None = typer.Option(
-        None, "--deck", help="Отправить в эту колоду вместо той, что в профиле языка"
+        None,
+        "--deck",
+        help="Отправить всё в эту колоду — вместо колоды профиля и правил anki.deck_rules",
     ),
     as_json: bool = typer.Option(False, "--json", help="Машиночитаемый JSON-вывод"),
     language: str | None = _LANGUAGE_OPT,
 ) -> None:
     """Отправить approved-карточки в Anki.
 
-    `--deck` подменяет колоду на один запуск. Постоянная лежит в
-    `languages/{code}/language.yaml`, но это общий профиль языка: отправить
-    отдельный набор карточек в свою колоду, не переписав его для всех, иначе
-    было нечем. Колода верхнего уровня, а не подколода: `deck:Norsk` в Anki
-    матчит и вложенные, так что `sync` соседней базы затянул бы чужие заметки.
+    Колода — своя у каждой карточки: первое совпавшее по source/topic правило
+    `anki.deck_rules` в config.yaml, иначе колода профиля языка. Недостающие
+    колоды создаются. `--deck` перекрывает всё это на один запуск.
     """
     cfg = _cfg(language)
     db = _open_db(cfg)

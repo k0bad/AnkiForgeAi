@@ -12,13 +12,19 @@ Pipeline для одного потока кандидатов:
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from .anki.connect import AnkiConnect, AnkiConnectError, AnkiDuplicateNoteError
+from .anki.connect import (
+    AnkiConnect,
+    AnkiConnectError,
+    AnkiDuplicateNoteError,
+    search_decks,
+)
 from .anki.notetype import _get_note_type_name as get_note_type_name
 from .anki.notetype import card_to_anki_fields
 from .config import Config, resolve_anki_profile
@@ -450,13 +456,17 @@ async def push_approved(
 ) -> int:
     """Отправить все approved карточки активного языка в Anki. Вернуть количество.
 
+    Колода — своя у каждой карточки (AnkiConnect.deck_for: `push --deck`, иначе
+    правила anki.deck_rules, иначе колода профиля); недостающие создаются заранее.
     `report`, если передан, наполняется карточками, которые не отправились."""
     approved = db.get_by_status(Status.APPROVED, cfg.language)
     if not approved:
         return 0
 
     logger.info("stage.start", stage="push", count=len(approved))
-    await anki.ensure_deck()
+    decks = {card.id: anki.deck_for(card) for card in approved}
+    await anki.ensure_deck(*dict.fromkeys(decks.values()))
+    logger.info("push.decks", decks=dict(Counter(decks.values())))
 
     note_type = get_note_type_name()
     if note_type not in await anki.model_names():
@@ -482,7 +492,7 @@ async def push_approved(
 
             fields = card_to_anki_fields(card)
             tags = card.auto_tags(cfg.tags)
-            note_id = await anki.add_note(fields=fields, tags=tags)
+            note_id = await anki.add_note(fields=fields, tags=tags, deck=decks[card.id])
 
             card.anki_note_id = note_id
             card.status = Status.PUSHED
@@ -491,7 +501,7 @@ async def push_approved(
                     "UPDATE cards SET status = ?, anki_note_id = ? WHERE id = ?",
                     (Status.PUSHED.value, note_id, card.id),
                 )
-            _record(db, "info", "push", card.id, note_id=note_id)
+            _record(db, "info", "push", card.id, note_id=note_id, deck=decks[card.id])
             pushed += 1
         except AnkiDuplicateNoteError as e:
             _record(db, "warning", "push_duplicate", card.id, word=card.word, error=str(e))
@@ -511,12 +521,19 @@ async def check_level_progress(db: Database, anki: AnkiConnect, cfg: Config) -> 
 
     SQLite-подсчёт (db.count_by_level) — дешёвый ранний выход без похода в сеть; сама
     проверка "зрелости" идёт по данным из Anki (source of truth, не SQLite — см.
-    CLAUDE.md принцип 1)."""
+    CLAUDE.md принцип 1).
+
+    Считает суммарно по всем колодам языка из конфига — колоде профиля и колодам
+    правил anki.deck_rules (AnkiConfig.decks), а не по каждой отдельно: уровень —
+    про словарный запас целиком, а раскладка по колодам — про режим повторения.
+    Карточка, попавшая под две колоды сразу (`Norsk` матчит и `Norsk::Læreboka`),
+    считается один раз. Разовая `push --deck` в подсчёт не входит: её нет в конфиге,
+    и со следующим запуском она перестала бы считаться."""
     ic = cfg.ingest
     order = list(Level)
     totals = db.count_by_level(cfg.language)
     hints = []
-    deck = resolve_anki_profile(cfg).deck_name
+    decks = resolve_anki_profile(cfg).decks(cfg.language)
     for level in order[:-1]:  # C2 — расти уже некуда
         min_cards = ic.level_progress_min_cards.get(level.value)
         if min_cards is None:
@@ -524,7 +541,7 @@ async def check_level_progress(db: Database, anki: AnkiConnect, cfg: Config) -> 
         pushed = totals.get(level.value, {}).get(Status.PUSHED.value, 0)
         if pushed < min_cards:
             continue
-        card_ids = await anki.find_cards(f'deck:"{deck}" tag:level::{level.value}')
+        card_ids = await search_decks(anki.find_cards, decks, f"tag:level::{level.value}")
         if len(card_ids) < min_cards:
             continue
         infos = await anki.cards_info(card_ids)
