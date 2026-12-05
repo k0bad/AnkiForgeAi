@@ -95,7 +95,7 @@ Review can interrupt at any stage — user sees pending/review cards and accepts
 |---|---|
 | `models.py` | `Card`, `NounForms`/`VerbForms`/`AdjectiveForms`, `Decision`, `Status` enum |
 | `config.py` | Loads `config.yaml` + `.env`; all config objects are Pydantic, cached |
-| `db.py` | `Database` class — SQLite with `connect()` context manager |
+| `db.py` | `Database` class — SQLite with `connect()` context manager. `insert_card`/`update_card` take their columns from `Card.model_fields` (issue #81; `update_card` skips `_IMMUTABLE_ON_UPDATE` = id/language/source/date_added). A new `Card` field needs a column in `SCHEMA`, an `ALTER TABLE` in `_migrate` for existing bases, and a read in `_row_to_card` — `tests/test_db_roundtrip.py` fails until the column and the read exist (it runs on a fresh base, so the `ALTER` is not covered) |
 | `pipeline.py` | Orchestrator `run_ingest_pipeline()` and `push_approved()`; shared `enrich_and_generate_media()` also used by `review/interactive.py` accept path |
 | `dedupe.py` | `check_card()` → fuzzy match via rapidfuzz; `judge_review()` → LLM adjudicates ambiguous matches; thresholds in `config.yaml` |
 | `anki/connect.py` | Async HTTP client for AnkiConnect API (port 8765) |

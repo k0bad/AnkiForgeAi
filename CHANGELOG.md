@@ -109,6 +109,15 @@ All notable changes to AnkiForgeAI will be documented in this file.
 - `Database.update_card()` now writes the `tags` column. It never did, so any tag added
   after ingest — the `verified` one above included — was silently dropped on the next
   save.
+- `Database.insert_card()`/`update_card()` derive their column lists from
+  `Card.model_fields` instead of hand-written SQL (#81). The UPDATE list had fallen
+  behind the model three times — `pos`, `topic`, `image_query`, each written by a later
+  enrich stage and each silently lost, with nothing failing. `update_card` now saves
+  every field except `id`, `language`, `source` and `date_added`, which are fixed at
+  creation; that also covers `word`, `level` and `anki_note_id`, which it never wrote.
+  `tests/test_db_roundtrip.py` fills every Card field and checks it survives
+  insert → read and update → read, so a field added to `Card` without a column, or
+  without a read in `_row_to_card`, fails the suite by name.
 - `run_ingest_pipeline()` gained `on_accepted` (runs right after INSERT, where cards
   first have an id and therefore deterministic media filenames) and `force_review`
   (accepted cards stay in `review` instead of `approved`).

@@ -14,7 +14,8 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from enum import Enum
 from pathlib import Path
 
 import structlog
@@ -80,6 +81,31 @@ CREATE TABLE IF NOT EXISTS anki_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_anki_word ON anki_cache(word);
 """
+
+# Колонки cards выводятся из модели, а не перечисляются руками (issue #81): рукописный
+# список в UPDATE трижды отставал от Card — pos, topic, image_query (а до них tags)
+# дописывает поздняя стадия, а не импортёр, и каждый раз значение жило в объекте до
+# конца процесса, на диск не попадало, и обнаруживалось это неделями позже. Теперь
+# поле, добавленное в Card, пишется само; если колонки под него нет, INSERT упадёт
+# сразу и громко, а не потеряет данные молча.
+_CARD_COLUMNS: tuple[str, ...] = tuple(Card.model_fields)
+
+# Что update_card не переписывает — фиксируется при создании карточки, и объект в
+# памяти не вправе это менять:
+#   id         — ключ WHERE, а не данные;
+#   language   — по нему разведены dedupe, review и push (issue #63), из него же
+#                суффикс имени аудиофайла: другой язык — это другая карточка;
+#   source     — откуда карточка пришла: происхождение, а не состояние;
+#   date_added — когда она создана; по нему сортирует get_by_status.
+# Всё остальное, включая word/level/anki_note_id, update_card сохраняет как есть.
+_IMMUTABLE_ON_UPDATE: frozenset[str] = frozenset({"id", "language", "source", "date_added"})
+_UPDATE_COLUMNS: tuple[str, ...] = tuple(c for c in _CARD_COLUMNS if c not in _IMMUTABLE_ON_UPDATE)
+
+_INSERT_SQL = (
+    f"INSERT INTO cards ({', '.join(_CARD_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in _CARD_COLUMNS)})"
+)
+_UPDATE_SQL = f"UPDATE cards SET {', '.join(f'{c} = ?' for c in _UPDATE_COLUMNS)} WHERE id = ?"
 
 
 class Database:
@@ -180,34 +206,7 @@ class Database:
         """Вставить новую карточку, выделив ей наименьший свободный номер (мутирует card.id)."""
         with self.connect() as conn:
             card.id = self._next_free_id(conn)
-            conn.execute(
-                """INSERT INTO cards (
-                    id, language, word, pronunciation, translation, image_query, example,
-                    example_translation, pos, forms, level, topic, source, image, audio,
-                    tags, status, date_added, anki_note_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    card.id,
-                    card.language,
-                    card.word,
-                    card.pronunciation,
-                    card.translation,
-                    card.image_query,
-                    card.example,
-                    card.example_translation,
-                    card.pos.value,
-                    json.dumps(card.forms) if card.forms else None,
-                    card.level.value if card.level else None,
-                    card.topic,
-                    card.source,
-                    card.image,
-                    card.audio,
-                    json.dumps(card.tags),
-                    card.status.value,
-                    card.date_added.isoformat(),
-                    card.anki_note_id,
-                ),
-            )
+            conn.execute(_INSERT_SQL, [_column_value(card, c) for c in _CARD_COLUMNS])
 
     def update_status(self, card_id: int, status: Status) -> None:
         with self.connect() as conn:
@@ -217,53 +216,15 @@ class Database:
             )
 
     def update_card(self, card: Card) -> None:
-        """Перезаписать поля, которые может изменить enrichment/media (+ status).
+        """Сохранить карточку, уже существующую в БД, целиком — кроме _IMMUTABLE_ON_UPDATE.
 
-        Для карточек, уже существующих в БД (обычно review → accept, см. issue #11) —
-        insert_card() тут не годится, он INSERT, а не UPDATE.
+        Зовут после enrichment/media (review → accept, см. issue #11), после выбора
+        картинки, из backfill-команд — insert_card() тут не годится, он INSERT, а не
+        UPDATE. Колонки берутся из модели (см. _CARD_COLUMNS), так что поле, которое
+        дописывает поздняя стадия, сохраняется без правки этого метода (issue #81).
         """
         with self.connect() as conn:
-            conn.execute(
-                """UPDATE cards SET
-                    pronunciation = ?, translation = ?, image_query = ?, example = ?,
-                    example_translation = ?, pos = ?, topic = ?, forms = ?, image = ?,
-                    audio = ?, tags = ?, status = ?
-                   WHERE id = ?""",
-                (
-                    card.pronunciation,
-                    card.translation,
-                    # image_query — англ. gloss, по которому ищется фото. Его пишет
-                    # enrich.translation отдельным LLM-вызовом на карточку, и до сих
-                    # пор этот вызов был впустую: колонки в UPDATE не было, значение
-                    # жило только в объекте. Фото при этом искалось по норвежскому
-                    # слову (images.py: `card.image_query or card.word`), а на
-                    # повторном accept gloss генерировался заново — и снова терялся.
-                    card.image_query,
-                    card.example,
-                    card.example_translation,
-                    # pos — потому что его меняет не только человек через `review edit`
-                    # (у того свой UPDATE), но и enrich.pos на accept. Без этой колонки
-                    # разобранная часть речи жила только в объекте и умирала вместе с
-                    # ним: карточка оставалась `other`, а с ней теряла и грамматические
-                    # формы, и тег pos::noun, по которому в Anki режут колоды.
-                    card.pos.value,
-                    # topic — по той же причине, что и pos выше: его меняет не
-                    # только человек через `review edit`, но и enrich.topics,
-                    # раскладывающая по темам слова, пришедшие без неё. Без этой
-                    # колонки разложенная тема жила бы только в объекте и умирала
-                    # вместе с ним — а с ней и тег topic::, ради которого всё.
-                    card.topic,
-                    json.dumps(card.forms) if card.forms else None,
-                    card.image,
-                    card.audio,
-                    # tags попадают сюда, потому что их меняет не только ingest:
-                    # accept навешивает verified-тег (Card.mark_verified), и без
-                    # этой колонки он терялся бы на первом же update_card.
-                    json.dumps(card.tags),
-                    card.status.value,
-                    card.id,
-                ),
-            )
+            conn.execute(_UPDATE_SQL, [*(_column_value(card, c) for c in _UPDATE_COLUMNS), card.id])
 
     def get_by_status(self, status: Status, language: str | None = None) -> list[Card]:
         """Все карточки с заданным статусом. language=None — без фильтра по языку
@@ -429,6 +390,26 @@ class Database:
             conn.executemany(
                 "DELETE FROM anki_cache WHERE note_id = ?", [(nid,) for nid in note_ids]
             )
+
+
+def _column_value(card: Card, name: str) -> object:
+    """Значение поля Card в том виде, в каком оно лежит в колонке cards.<name>.
+
+    Единственное место, где модель становится строкой таблицы: его зовут и
+    insert_card, и update_card, поэтому enum'ы, JSON для forms/tags и даты
+    сериализуются в обоих путях одинаково. _row_to_card — обратная операция.
+    """
+    value = getattr(card, name)
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        # Пустой dict хранится как NULL (forms: «ещё не сгенерированы»), читается как None.
+        return json.dumps(value) if value else None
+    if isinstance(value, list):
+        return json.dumps(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
 
 
 def _row_to_card(row: sqlite3.Row) -> Card:
