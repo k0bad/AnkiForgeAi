@@ -40,7 +40,11 @@ ankiforgeai enrich examples        # догон примера с перевод
 ankiforgeai push
 ankiforgeai sync
 ankiforgeai stats
-ankiforgeai doctor          # consistency check: enrich/images config toggles vs actual card data
+ankiforgeai doctor          # consistency check: enrich/images config toggles vs actual card data;
+                            # also flags cards of any status whose date_added isn't YYYY-MM-DD
+                            # (issue #82; the reason carries a ready UPDATE). New bases refuse
+                            # such a value via CHECK, existing ones are not rebuilt; reads accept
+                            # a timestamp, an unparseable value raises db.CorruptCardError
 ankiforgeai delete <id> [<id> ...]  # permanently delete cards, frees their id for reuse (irreversible)
 ankiforgeai setup           # interactive wizard: pick language, provider, Anki URL → writes config.yaml
 

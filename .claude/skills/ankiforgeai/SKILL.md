@@ -64,8 +64,10 @@ ankiforgeai sync --json   # → {"synced": N}
 # Status check anytime
 ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N}
 
-# Consistency check (approved/pushed cards vs enrich/images config toggles)
-ankiforgeai doctor --json  # → JSON array of problems, [] = clean; exit 1 if any found
+# Consistency check (approved/pushed cards vs enrich/images config toggles, plus
+# cards of any status whose date_added isn't YYYY-MM-DD — check "date_added", the
+# reason holds the UPDATE that fixes it; show it to the user, don't run it yourself)
+ankiforgeai doctor --json  # → {"problems": [...], "images": {...}}; problems [] = clean; exit 1 if any found
 ```
 
 ## Typical end-to-end flow

@@ -31,7 +31,24 @@ class IdMigrationRequiredError(RuntimeError):
     перед тем, как эта версия сможет работать с базой (см. migrate_ids.py)."""
 
 
-SCHEMA = """
+class CorruptCardError(ValueError):
+    """Строку cards нельзя превратить в Card (issue #82).
+
+    Сообщение называет id карточки и плохое значение: голый ValueError из
+    date.fromisoformat не говорил ни того, ни другого, а падала на нём не одна
+    карточка, а вся выборка get_by_status — и с ней stats/doctor/review/push.
+    """
+
+
+# Ровно YYYY-MM-DD — то, что пишет _column_value и ждёт _row_to_card. Тот же шаблон
+# стоит в CHECK у cards.date_added и в doctor (Database.cards_with_malformed_date_added).
+_DATE_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+
+# CHECK на date_added (issue #82) появляется только у новых баз: CREATE TABLE IF NOT
+# EXISTS существующую таблицу не трогает, а пересобирать её ради ограничения
+# незачем — плохие строки там находит `doctor`, а _row_to_card читает метку
+# времени снисходительно.
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS cards (
     id                  INTEGER PRIMARY KEY,
     language            TEXT,           -- код языкового профиля (issue #63), см. Database._migrate
@@ -50,7 +67,7 @@ CREATE TABLE IF NOT EXISTS cards (
     audio               TEXT,
     tags                TEXT,           -- JSON list
     status              TEXT NOT NULL DEFAULT 'pending',
-    date_added          TEXT NOT NULL,
+    date_added          TEXT NOT NULL CHECK (date_added GLOB '{_DATE_GLOB}'),
     anki_note_id        INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_cards_word     ON cards(word);
@@ -204,9 +221,12 @@ class Database:
 
     def insert_card(self, card: Card) -> None:
         """Вставить новую карточку, выделив ей наименьший свободный номер (мутирует card.id)."""
+        # Сериализуем до выделения номера: карточка с негодной датой (issue #82) должна
+        # отвалиться, не получив id и не оставив его в объекте.
+        values = {c: _column_value(card, c) for c in _CARD_COLUMNS}
         with self.connect() as conn:
-            card.id = self._next_free_id(conn)
-            conn.execute(_INSERT_SQL, [_column_value(card, c) for c in _CARD_COLUMNS])
+            card.id = values["id"] = self._next_free_id(conn)
+            conn.execute(_INSERT_SQL, list(values.values()))
 
     def update_status(self, card_id: int, status: Status) -> None:
         with self.connect() as conn:
@@ -222,6 +242,10 @@ class Database:
         картинки, из backfill-команд — insert_card() тут не годится, он INSERT, а не
         UPDATE. Колонки берутся из модели (см. _CARD_COLUMNS), так что поле, которое
         дописывает поздняя стадия, сохраняется без правки этого метода (issue #81).
+
+        date_added в их число не входит, так что и метка времени, оказавшаяся в
+        объекте, через UPDATE на диск не попадёт — проверка даты (issue #82)
+        срабатывает при INSERT, где значение пишется.
         """
         with self.connect() as conn:
             conn.execute(_UPDATE_SQL, [*(_column_value(card, c) for c in _UPDATE_COLUMNS), card.id])
@@ -239,6 +263,27 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [_row_to_card(r) for r in rows]
+
+    def cards_with_malformed_date_added(
+        self, language: str | None = None
+    ) -> list[tuple[int, str, str]]:
+        """(id, word, date_added) карточек любого статуса, где date_added — не
+        YYYY-MM-DD (issue #82): метка времени или что похуже. Для `doctor`.
+
+        Шаблон тот же, что в CHECK новых баз, — значит, это ровно те строки, которые
+        новая база не приняла бы; в их числе все с length(date_added) <> 10. Читает
+        сырые значения, не через _row_to_card: неразборчивая дата там бросает
+        CorruptCardError, а здесь её как раз надо показать.
+        """
+        query = f"SELECT id, word, date_added FROM cards WHERE NOT (date_added GLOB '{_DATE_GLOB}')"
+        params: list[str] = []
+        if language is not None:
+            query += " AND language = ?"
+            params.append(language)
+        query += " ORDER BY id"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [(r["id"], r["word"], r["date_added"]) for r in rows]
 
     def count_by_level(self, language: str | None = None) -> dict[str, dict[str, int]]:
         """{level: {status: count}} по всем карточкам с непустым level — для отчёта
@@ -400,6 +445,10 @@ def _column_value(card: Card, name: str) -> object:
     сериализуются в обоих путях одинаково. _row_to_card — обратная операция.
     """
     value = getattr(card, name)
+    # Дата — и по значению, и по объявленному типу поля: присваивание модель не
+    # проверяет, так что в поле date может оказаться строка — её тоже надо разобрать.
+    if isinstance(value, date) or Card.model_fields[name].annotation is date:
+        return _as_iso_date(card, name, value)
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, dict):
@@ -407,15 +456,50 @@ def _column_value(card: Card, name: str) -> object:
         return json.dumps(value) if value else None
     if isinstance(value, list):
         return json.dumps(value)
+    return value
+
+
+def _as_iso_date(card: Card, name: str, value: object) -> str:
+    """Дата для TEXT-колонки — строго YYYY-MM-DD, как ждёт _row_to_card (issue #82).
+
+    Поле объявлено как date, но модель не проверяет присваивание, а datetime —
+    подкласс date: `card.date_added = datetime.now(UTC)` проходит молча, и
+    isoformat() записал бы метку времени, на которой потом падает чтение — у другой
+    команды, без указания, какая карточка виновата. Метку времени (объектом или
+    строкой ISO 8601) приводим к её дате; всё прочее — ошибка здесь, у причины.
+    """
+    if isinstance(value, datetime):
+        return value.date().isoformat()
     if isinstance(value, date):
         return value.isoformat()
-    return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).date().isoformat()
+        except ValueError:
+            pass
+    who = f"«{card.word}»" + (f" (id={card.id})" if card.id is not None else "")
+    raise ValueError(
+        f"Карточка {who}: {name}={value!r} — не дата. Ожидается date или строка "
+        "ISO 8601 (YYYY-MM-DD либо метка времени)."
+    )
+
+
+def _parse_stored_date(row: sqlite3.Row, name: str) -> date:
+    """Прочитать дату из колонки снисходительно: datetime.fromisoformat разбирает и
+    YYYY-MM-DD, и метку времени, которую могла оставить старая запись (issue #82).
+    Не разобралось и так — CorruptCardError с id карточки и самим значением."""
+    raw = row[name]
+    try:
+        return datetime.fromisoformat(raw).date()
+    except (TypeError, ValueError) as e:
+        raise CorruptCardError(
+            f"Карточка id={row['id']}: {name}={raw!r} — не дата, строку не прочитать. "
+            f"Исправь её в базе: UPDATE cards SET {name} = 'YYYY-MM-DD' WHERE id = {row['id']}"
+        ) from e
 
 
 def _row_to_card(row: sqlite3.Row) -> Card:
     """Восстановить Card из строки SQLite."""
-    from datetime import date as date_cls
-
     return Card(
         id=row["id"],
         language=row["language"],
@@ -434,6 +518,6 @@ def _row_to_card(row: sqlite3.Row) -> Card:
         audio=row["audio"],
         tags=json.loads(row["tags"]) if row["tags"] else [],
         status=row["status"],
-        date_added=date_cls.fromisoformat(row["date_added"]),
+        date_added=_parse_stored_date(row, "date_added"),
         anki_note_id=row["anki_note_id"],
     )

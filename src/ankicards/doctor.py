@@ -8,11 +8,16 @@ run_id-трассировку из #8) — поэтому не может быт
 
 Проверяются только карточки со status in (approved, pushed) — pending/review
 ещё не прошли pipeline целиком, пустые поля там ожидаемы и не являются багом.
+Исключение — find_malformed_dates: кривая date_added — порча строки, а не
+незавершённый enrichment, и ломает чтение карточек любого статуса (issue #82).
 """
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from .config import Config
+from .db import Database
 from .enrich.grammar import _INFLECTED_POS
 from .models import Card, Inconsistency, Status
 
@@ -91,6 +96,36 @@ def _check_card(card: Card, cfg: Config) -> list[Inconsistency]:
             )
         )
 
+    return problems
+
+
+def find_malformed_dates(db: Database, language: str | None = None) -> list[Inconsistency]:
+    """Карточки любого статуса, где cards.date_added — не YYYY-MM-DD (issue #82).
+
+    Метку времени `2026-08-17T19:10:51+00:00` чтение уже переживает, но такая строка
+    всё равно порча: новая база её не приняла бы (CHECK в db.SCHEMA), а настоящий
+    мусор роняет get_by_status целиком. В reason — готовый UPDATE, когда из значения
+    дату ещё можно извлечь.
+    """
+    problems: list[Inconsistency] = []
+    for card_id, word, raw in db.cards_with_malformed_date_added(language):
+        try:
+            fixed = datetime.fromisoformat(raw).date().isoformat()
+        except (TypeError, ValueError):
+            fix = (
+                "не разбирается вовсе — карточка не читается; поставь дату руками: "
+                f"UPDATE cards SET date_added = 'YYYY-MM-DD' WHERE id = {card_id}"
+            )
+        else:
+            fix = f"исправить: UPDATE cards SET date_added = '{fixed}' WHERE id = {card_id}"
+        problems.append(
+            Inconsistency(
+                card_id=card_id,
+                word=word,
+                check="date_added",
+                reason=f"date_added={raw!r} — не YYYY-MM-DD; {fix}",
+            )
+        )
     return problems
 
 
