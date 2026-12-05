@@ -31,7 +31,7 @@ Ask only what you cannot infer. Defaults in brackets.
 Before writing any card, read:
 
 1. `${CLAUDE_SKILL_DIR}/assets/languages/{code}.json`: valid `pos_labels`, the exact `forms` keys per POS, `article`, default `deck_name`.
-2. The prompts in `${CLAUDE_SKILL_DIR}/reference/prompts/{code}/`, as **content rules only**. They were written for an API pipeline, so ignore their `{placeholders}`, input and JSON-output instructions. Use what they say about what a good result looks like:
+2. The prompts in `${CLAUDE_SKILL_DIR}/prompts/{code}/`, as **content rules only**. They were written for an API pipeline, so ignore their `{placeholders}`, input and JSON-output instructions. Use what they say about what a good result looks like:
    - `topic_words.md`: choosing words for a topic and level
    - `grammar_forms.md`: forms per part of speech
    - `example_sentence.md`: example sentences

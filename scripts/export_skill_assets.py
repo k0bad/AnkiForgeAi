@@ -6,7 +6,7 @@ that folder, not the repo. So it keeps generated copies of what it needs from th
 - `assets/languages/{code}.json` — the language profile (POS labels, grammar-form keys,
   gender labels, TTS voices) and the note type (fields, CSS, front/back templates for
   each back-label language);
-- `reference/prompts/{code}/*.md` — the prompt files, which the skill reads for their
+- `prompts/{code}/*.md` — the prompt files, which the skill reads for their
   content rules.
 
 Edit `languages/`, `prompts/` or `src/ankicards/anki/notetype.py`, never the copies:
@@ -36,7 +36,7 @@ from ankicards.anki import notetype  # noqa: E402
 
 SKILL_DIR = ROOT / "skills" / "ankiforgeai"
 ASSETS_DIR = SKILL_DIR / "assets" / "languages"
-PROMPTS_OUT_DIR = SKILL_DIR / "reference" / "prompts"
+PROMPTS_OUT_DIR = SKILL_DIR / "prompts"
 
 UI_LANGUAGES = ("ru", "en")
 # The prompts that describe card content. Pipeline-only ones (dedupe_judge, the nb-only

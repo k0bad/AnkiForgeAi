@@ -32,7 +32,7 @@ LANGUAGES_DIR = languages_dir()
 CONFIG_PATH = DEFAULT_CONFIG_PATH
 ENV_PATH = PROJECT_ROOT / ".env"
 ENV_EXAMPLE_PATH = PROJECT_ROOT / ".env.example"
-SKILL_MD_PATH = PROJECT_ROOT / ".claude" / "skills" / "ankiforgeai" / "SKILL.md"
+SKILL_MD_PATH = PROJECT_ROOT / ".claude" / "skills" / "ankiforgeai-cli" / "SKILL.md"
 
 _IMAGE_KEY_VARS = {
     "unsplash": "UNSPLASH_ACCESS_KEY",

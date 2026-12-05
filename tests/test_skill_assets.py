@@ -1,4 +1,4 @@
-"""The skill's generated copies (skills/ankiforgeai/assets, reference/prompts) match their sources.
+"""The skill's generated copies (skills/ankiforgeai/assets, prompts) match their sources.
 
 The skill is installed without the rest of the repo, so it carries copies of the language
 profiles, the note type and the prompts. Editing languages/, prompts/ or anki/notetype.py

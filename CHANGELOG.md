@@ -4,6 +4,15 @@ All notable changes to AnkiForgeAI will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- The agent skill's prompt copies moved from `skills/ankiforgeai/reference/prompts/{code}/`
+  to `skills/ankiforgeai/prompts/{code}/`. agentskill.sh keeps only files up to two levels
+  below the skill folder, so its install of the skill came without the prompts.
+- The in-repo skill that drives the CLI is now `.claude/skills/ankiforgeai-cli/`, named
+  `ankiforgeai-cli`. agentskill.sh reads every SKILL.md in a repo and merged the two
+  same-named skills into one listing. `ankiforgeai setup` syncs the trigger phrases at the
+  new path.
+
 ## [0.6.0] — 2026-12-06
 
 ### Added

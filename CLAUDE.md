@@ -144,15 +144,17 @@ never overwrites or removes, since the note may have been edited in Anki (princi
 
 A second, self-contained way to make cards, published for other people (`npx skills add
 k0bad/AnkiForgeAi`, Claude Code `/plugin` via `.claude-plugin/marketplace.json`). Not the
-same thing as `.claude/skills/ankiforgeai/`, which drives this checkout's CLI and is marked
-`metadata.internal: true`. In the public skill the agent writes the cards JSON itself and
+same thing as `.claude/skills/ankiforgeai-cli/`, which drives this checkout's CLI and is marked
+`metadata.internal: true`. The two need different `name`s: agentskill.sh scans every SKILL.md
+in the repo, ignores `internal` and merges same-named skills into one listing. In the public skill the agent writes the cards JSON itself and
 `skills/ankiforgeai/scripts/build_deck.py` (stdlib + genanki, no `ankicards` import) builds
 the `.apkg`. Installers copy only the skill folder, so:
 
-- `assets/languages/*.json` and `reference/prompts/` are **generated** from `languages/`,
+- `assets/languages/*.json` and `prompts/` are **generated** from `languages/`,
   `prompts/` and `anki/notetype.py` by `scripts/export_skill_assets.py`. Never edit them by
   hand; after changing a source, rerun the script. `tests/test_skill_assets.py` fails while
-  they are stale.
+  they are stale. Keep the skill's files at most two levels below its folder
+  (`prompts/{code}/x.md`): agentskill.sh drops deeper ones.
 - `build_deck.py` re-implements `card_to_anki_fields`; `tests/test_skill_build_deck.py`
   compares the two for every language, so a change to a resolver in `notetype.py` needs the
   same change in the script.
