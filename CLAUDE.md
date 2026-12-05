@@ -105,7 +105,7 @@ Review can interrupt at any stage — user sees pending/review cards and accepts
 | `enrich/pos.py` | Доопределение части речи у карточек, которым её не дал источник (`prompts/pos_classify.md`): от неё зависят и формы (INFLECTED_POS), и картинки (`images.only_for_pos`), и тег `pos::` в Anki |
 | `enrich/topics.py` | Раскладка по темам (тег `topic::` в Anki): справочник = темы из базы + `extra_topics` профиля, ничего не выдумывает — тему вне справочника отбрасывает |
 | `enrich/backfill.py` | Догон одной enrich-стадии по всей базе: режет карточки на куски, шлёт по одному LLM-вызову на кусок и пишет результат сразу — в отличие от `pipeline._run_enrich_stage`, где вся пачка идёт одним вызовом и обрыв теряет всё |
-| `media/tts.py` | edge-tts → `{card.id}_nb.mp3` in `media/audio/` |
+| `media/tts.py` | edge-tts → `{card.id}_{card.language}.mp3` in `media/audio/` |
 | `media/images.py` | Provider from `images.provider` (unsplash/pexels/pixabay/openverse) → `{card.id}.jpg` in `media/images/` (nouns only) |
 | `review/html_report.py` | Самодостаточная HTML-страница ревью: фото и mp3 вшиты как data: URI, на выходе — готовые `review skip/accept` для терминала |
 | `review/interactive.py` | rich + questionary terminal UI; `accept` batches enrich/media via `pipeline.enrich_and_generate_media()` at session end |
