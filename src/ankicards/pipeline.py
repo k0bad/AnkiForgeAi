@@ -4,7 +4,9 @@ Pipeline для одного потока кандидатов:
     Ingest → Normalize → Dedupe → (Review если нужно) → Enrich → Media → DB
 
 Команда `push` — отдельный шаг: approved → Anki.
-Команда `sync` — отдельный шаг: Anki → cache.
+Команда `update` — pushed → уже существующие заметки (anki/update.py): только
+    пустые поля и недостающие теги.
+Команда `sync` — отдельный шаг: Anki → cache, в Anki не пишет.
 """
 
 from __future__ import annotations

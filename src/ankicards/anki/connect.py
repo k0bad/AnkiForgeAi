@@ -8,6 +8,8 @@
 - modelNames / modelFieldNames / createModel / updateModelTemplates / updateModelStyling
 - addNote / updateNoteFields / deleteNotes
 - findNotes / notesInfo
+- multi  — несколько actions одним HTTP-запросом; `ankiforgeai update` шлёт через
+  него updateNoteFields и addTags сразу на кусок заметок
 - findCards / cardsInfo  — данные о повторениях (interval/reps), не про заметки
 - storeMediaFile  — загрузить mp3/jpg в collection.media
 """
@@ -156,6 +158,38 @@ class AnkiConnect:
             note={"id": note_id, "fields": fields},
         )
 
+    async def multi(
+        self, actions: list[tuple[str, dict[str, Any]]]
+    ) -> list[tuple[Any, str | None]]:
+        """Выполнить несколько actions одним HTTP-запросом; вернуть (result, error)
+        на каждый — в том же порядке.
+
+        Ошибка одного action не роняет вызов целиком: AnkiConnect выполняет
+        остальные и кладёт текст ошибки в соответствующий элемент, а решать, что с
+        ней делать, остаётся вызывающему (одна битая заметка не должна отменять
+        запись в остальные). AnkiConnectError — только если не удался сам запрос.
+
+        version проставляется каждому вложенному action явно: без него AnkiConnect
+        отвечает на него в старом формате v4 — голым результатом, без поля error.
+        """
+        if not actions:
+            return []
+        payload = [
+            {"action": action, "version": ANKI_CONNECT_VERSION, "params": params}
+            for action, params in actions
+        ]
+        raw = await self._call("multi", actions=payload)
+        if not isinstance(raw, list) or len(raw) != len(actions):
+            raise AnkiConnectError(f"Malformed AnkiConnect response for multi: {raw!r}")
+        results: list[tuple[Any, str | None]] = []
+        for item in raw:
+            if isinstance(item, dict) and "error" in item and "result" in item:
+                error = item["error"]
+                results.append((item["result"], None if error is None else str(error)))
+            else:
+                results.append((item, None))
+        return results
+
     async def delete_notes(self, note_ids: list[int]) -> None:
         await self._call("deleteNotes", notes=note_ids)
 
@@ -164,7 +198,10 @@ class AnkiConnect:
         return cast(list[int], await self._call("findNotes", query=query))
 
     async def notes_info(self, note_ids: list[int]) -> list[dict]:
-        """Получить детали заметок (поля, теги)."""
+        """Получить детали заметок (поля, теги).
+
+        На id, которого в коллекции уже нет, AnkiConnect отдаёт пустой словарь на
+        его месте, а не ошибку на весь запрос."""
         if not note_ids:
             return []
         return cast(list[dict], await self._call("notesInfo", notes=note_ids))

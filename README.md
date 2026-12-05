@@ -183,7 +183,12 @@ ankiforgeai review accept --verified 12 13 14
 # Push approved cards to Anki
 ankiforgeai push
 
-# Sync Anki → local cache (daily)
+# Fill in already-pushed notes with what enrichment added later
+# (only empty fields and missing tags; never overwrites edits made in Anki)
+ankiforgeai update --dry-run
+ankiforgeai update
+
+# Sync Anki → local cache (daily; one-way, never writes to Anki)
 ankiforgeai sync
 
 # View stats
