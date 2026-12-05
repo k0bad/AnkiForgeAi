@@ -28,7 +28,13 @@ from ankicards.config import (
     TTSConfig,
 )
 from ankicards.db import Database
-from ankicards.dedupe import _exact_match, _fuzzy_matches, check_card, judge_review
+from ankicards.dedupe import (
+    _exact_match,
+    _fuzzy_matches,
+    _normalize,
+    check_card,
+    judge_review,
+)
 from ankicards.models import POS, Card, Decision, DuplicateMatch
 
 
@@ -100,6 +106,17 @@ def test_exact_match_without_prefixes_is_literal() -> None:
     assert _exact_match("å gå", [("id1", "gå")]) is None
 
 
+def test_normalize_keeps_word_that_merely_starts_with_a_prefix() -> None:
+    """Снимается целое слово-префикс, а не любое начало строки."""
+    assert _normalize("ethvert", NB_PREFIXES) == "ethvert"
+    assert _normalize("ånd", NB_PREFIXES) == "ånd"
+    assert _normalize("enkel", NB_PREFIXES) == "enkel"
+
+
+def test_normalize_without_prefixes_only_folds_case_and_spaces() -> None:
+    assert _normalize("  En   Genser ") == "en genser"
+
+
 def test_exact_match_none_when_no_match() -> None:
     assert _exact_match("hus", [("id1", "bil"), ("id2", "hund")]) is None
 
@@ -125,6 +142,37 @@ def test_article_prefixed_word_merges_with_bare_headword(db: Database, cfg: Conf
 
     assert decision.decision == "merge"
     assert decision.matches[0].existing_card_id == str(existing.id)
+
+
+def test_bare_word_over_article_variant_is_merge(db: Database, cfg: Config) -> None:
+    """И в обратную сторону: в базе «et barn», приходит «barn»."""
+    existing = _card("et barn")
+    db.insert_card(existing)
+
+    decision = check_card(_card("barn"), db, cfg)
+
+    assert decision.decision == "merge"
+    assert decision.matches[0].existing_card_id == str(existing.id)
+
+
+def test_article_variant_is_merge_not_review(db: Database, cfg: Config) -> None:
+    """Регрессия: «en genser» поверх «genser» раньше набирал fuzzy ~90 и уходил в review."""
+    existing = _card("genser")
+    db.insert_card(existing)
+
+    decision = check_card(_card("en genser"), db, cfg)
+
+    assert decision.decision == "merge"
+    assert decision.matches[0].existing_card_id == str(existing.id)
+
+
+def test_different_words_sharing_an_article_stay_new(db: Database, cfg: Config) -> None:
+    """Снятие артикля не должно склеивать разные слова."""
+    db.insert_card(_card("en bil"))
+
+    decision = check_card(_card("et hus"), db, cfg)
+
+    assert decision.decision == "new"
 
 
 def test_fuzzy_above_threshold_returns_review(db: Database, cfg: Config) -> None:
@@ -173,6 +221,12 @@ def test_fuzzy_matches_respects_threshold() -> None:
     words = [m.existing_word for m in result]
     assert "bil" in words
     assert "helt annet" not in words
+
+
+def test_fuzzy_matches_normalizes_with_prefixes() -> None:
+    """Префиксы снимаются и в fuzzy: «en bil» против «bil» даёт 100, а не ~90."""
+    result = _fuzzy_matches("en bil", [("id1", "bil")], threshold=70, prefixes=NB_PREFIXES)
+    assert result and result[0].score == 100.0
 
 
 def test_ignores_self_id(db: Database, cfg: Config) -> None:
