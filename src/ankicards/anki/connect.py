@@ -30,8 +30,20 @@ ANKI_CONNECT_VERSION = 6
 DEFAULT_TIMEOUT = 30.0
 
 
+# Так Anki отвечает на addNote, когда в колоде уже есть заметка с тем же первым полем
+# (Word): "cannot create note because it is a duplicate". Омонимы (tre, vest, bolle)
+# упираются именно в это — см. issue #84.
+DUPLICATE_NOTE_MARKER = "duplicate"
+
+
 class AnkiConnectError(Exception):
     """Ошибка от AnkiConnect или сетевая."""
+
+
+class AnkiDuplicateNoteError(AnkiConnectError):
+    """addNote отклонён проверкой дубликатов первого поля: заметка с таким Word уже есть.
+
+    Подкласс AnkiConnectError — старые `except AnkiConnectError` его по-прежнему ловят."""
 
 
 class AnkiConnect:
@@ -72,6 +84,8 @@ class AnkiConnect:
             raise AnkiConnectError(f"Malformed AnkiConnect response for {action}: {data!r}")
         if data["error"] is not None:
             logger.warning("anki.error", action=action, error=data["error"])
+            if action == "addNote" and DUPLICATE_NOTE_MARKER in str(data["error"]).lower():
+                raise AnkiDuplicateNoteError(f"AnkiConnect error on {action}: {data['error']}")
             raise AnkiConnectError(f"AnkiConnect error on {action}: {data['error']}")
         return data["result"]
 

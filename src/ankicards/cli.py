@@ -72,6 +72,7 @@ from .migrate_ids import needs_migration
 from .models import Card, Status
 from .pipeline import (
     NoteTypeMissingError,
+    PushReport,
     check_level_progress,
     compute_streak,
     push_approved,
@@ -799,8 +800,10 @@ def push(
     if deck:
         console.print(f"[cyan]→[/] колода: {anki.deck}")
 
+    push_report = PushReport()
+
     async def _run() -> tuple[int, list[dict]]:
-        count = await push_approved(db, anki, cfg)
+        count = await push_approved(db, anki, cfg, push_report)
         hints = await check_level_progress(db, anki, cfg) if count > 0 else []
         return count, hints
 
@@ -812,9 +815,30 @@ def push(
             raise typer.Exit(code=1) from e
 
     if as_json:
-        print(json.dumps({"pushed": count, "level_hints": hints}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "pushed": count,
+                    "level_hints": hints,
+                    "duplicates": push_report.duplicates,
+                    "failures": push_report.failures,
+                },
+                ensure_ascii=False,
+            )
+        )
     else:
         console.print(f"[green]✓[/] Отправлено в Anki: {count}")
+        if push_report.duplicates:
+            console.print(
+                f"[yellow]![/] Не отправлено, в колоде уже есть заметка с таким Word: "
+                f"{len(push_report.duplicates)} (карточки остались approved)"
+            )
+            for d in push_report.duplicates:
+                console.print(f"    {d['word']}  (id {d['id']})")
+        if push_report.failures:
+            console.print(f"[red]✗[/] Не отправлено из-за ошибок: {len(push_report.failures)}")
+            for f in push_report.failures:
+                console.print(f"    {f['word']}  (id {f['id']}): {f['error']}")
         for hint in hints:
             console.print(
                 f"[yellow]💡[/] Уровень {hint['level'].upper()}: {hint['mature']}/{hint['total']} "

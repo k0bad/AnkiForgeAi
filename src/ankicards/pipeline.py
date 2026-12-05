@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
-from .anki.connect import AnkiConnect, AnkiConnectError
+from .anki.connect import AnkiConnect, AnkiConnectError, AnkiDuplicateNoteError
 from .anki.notetype import _get_note_type_name as get_note_type_name
 from .anki.notetype import card_to_anki_fields
 from .config import Config, resolve_anki_profile
@@ -430,8 +432,23 @@ async def run_ingest_pipeline(
     return stats
 
 
-async def push_approved(db: Database, anki: AnkiConnect, cfg: Config) -> int:
-    """Отправить все approved карточки активного языка в Anki. Вернуть количество."""
+@dataclass
+class PushReport:
+    """Что не доехало при push: карточки остаются approved, но причины разные.
+
+    duplicates — в колоде уже есть заметка с таким Word (омонимы, issue #84);
+    failures — всё остальное (сеть, AnkiConnect). Элементы: {"id", "word"[, "error"]}."""
+
+    duplicates: list[dict[str, Any]] = field(default_factory=list)
+    failures: list[dict[str, Any]] = field(default_factory=list)
+
+
+async def push_approved(
+    db: Database, anki: AnkiConnect, cfg: Config, report: PushReport | None = None
+) -> int:
+    """Отправить все approved карточки активного языка в Anki. Вернуть количество.
+
+    `report`, если передан, наполняется карточками, которые не отправились."""
     approved = db.get_by_status(Status.APPROVED, cfg.language)
     if not approved:
         return 0
@@ -474,8 +491,14 @@ async def push_approved(db: Database, anki: AnkiConnect, cfg: Config) -> int:
                 )
             _record(db, "info", "push", card.id, note_id=note_id)
             pushed += 1
+        except AnkiDuplicateNoteError as e:
+            _record(db, "warning", "push_duplicate", card.id, word=card.word, error=str(e))
+            if report is not None:
+                report.duplicates.append({"id": card.id, "word": card.word})
         except AnkiConnectError as e:
-            _record(db, "warning", "push_failed", card.id, error=str(e))
+            _record(db, "warning", "push_failed", card.id, word=card.word, error=str(e))
+            if report is not None:
+                report.failures.append({"id": card.id, "word": card.word, "error": str(e)})
     return pushed
 
 
