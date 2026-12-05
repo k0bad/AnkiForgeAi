@@ -32,6 +32,7 @@ import sys
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from rich.console import Console
@@ -39,6 +40,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
+from . import config as config_module
 from . import duplicates as duplicates_mod
 from .anki.connect import AnkiConnect, AnkiConnectError
 from .anki.notetype import (
@@ -53,8 +55,16 @@ from .anki.notetype import (
 )
 from .anki.notetype import _get_note_type_name as get_note_type_name
 from .anki.sync import sync_anki_to_cache
-from .config import Config, get_config, set_config_override, with_language
-from .db import Database, IdMigrationRequiredError
+from .config import (
+    ROOT_ENV_VAR,
+    ROOT_SOURCE_LABELS,
+    Config,
+    get_config,
+    set_config_override,
+    shadowed_cwd_config,
+    with_language,
+)
+from .db import Database, DatabaseNotFoundError, IdMigrationRequiredError
 from .doctor import (
     count_images_failed_no_result,
     count_images_found,
@@ -112,10 +122,39 @@ enrich_app = typer.Typer(
 app.add_typer(enrich_app, name="enrich")
 
 console = Console()
+# Предупреждения, которые не должны попадать в stdout: `--json` печатает туда результат.
+err_console = Console(stderr=True)
 
 _LANGUAGE_OPT = typer.Option(
     None, "--language", "-l", help="Переопределить language: из config.yaml на этот запуск"
 )
+
+
+def _project_root_label() -> str:
+    """«<путь> (<откуда он взялся>)» — для сообщений, где важно, чей это корень."""
+    source = ROOT_SOURCE_LABELS.get(
+        config_module.PROJECT_ROOT_SOURCE, config_module.PROJECT_ROOT_SOURCE
+    )
+    return f"{config_module.PROJECT_ROOT} ({source})"
+
+
+@app.callback()
+def main() -> None:
+    """AnkiForgeAI: слова → грамматика, примеры, медиа → Anki."""
+    # Issue #83: корень проекта выводится из расположения пакета, а не из cwd. Если
+    # в текущем каталоге лежит свой config.yaml, человек почти наверняка ждёт его
+    # (и его базу) — а команда молча возьмёт чужие. Одной строки в stderr хватает,
+    # чтобы это заметить до того, как «0 карточек» начнут отлаживать.
+    shadowed = shadowed_cwd_config()
+    if shadowed is not None:
+        # soft_wrap: пути с пробелами rich иначе рвёт посередине — не скопировать.
+        err_console.print(
+            f"[yellow]![/] Корень проекта: {_project_root_label()} — config.yaml, data/ "
+            "и media/ берутся оттуда.\n"
+            f"    {shadowed} из текущего каталога не читается; чтобы работать с ним, "
+            f"задай {ROOT_ENV_VAR}={shadowed.parent}",
+            soft_wrap=True,
+        )
 
 
 def _cfg(language: str | None) -> Config:
@@ -135,11 +174,30 @@ def _cfg(language: str | None) -> Config:
     return overridden
 
 
-def _open_db(cfg: Config) -> Database:
-    """Открыть Database, но с понятной ошибкой вместо трейсбека, если БД ещё
-    на старой (UUID) схеме id и ждёт `ankiforgeai migrate-ids`."""
+def _exit_db_missing(path: Path) -> NoReturn:
+    """Остановить команду: базы по этому пути нет (issue #83)."""
+    console.print(
+        f"[red]✗[/] Базы нет: {path}\n"
+        "    Создать её — `ankiforgeai init`. Если база уже есть, но в другом каталоге: "
+        f"корень проекта сейчас {_project_root_label()}, другой задаётся через "
+        f"{ROOT_ENV_VAR}.",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=1)
+
+
+def _open_db(cfg: Config, *, create: bool = False) -> Database:
+    """Открыть Database с понятной ошибкой вместо трейсбека, если БД ещё на старой
+    (UUID) схеме id и ждёт `ankiforgeai migrate-ids` — или если её нет вовсе.
+
+    Создаёт отсутствующую базу только init (create=True; setup создаёт её через init).
+    Остальным командам пустая база, молча заведённая по неверному пути, ничего не
+    даёт, кроме «0 карточек» и лишнего data/ankicards.db на диске (issue #83).
+    """
     try:
-        return Database(cfg.paths.db, default_language=cfg.language)
+        return Database(cfg.paths.db, default_language=cfg.language, create=create)
+    except DatabaseNotFoundError:
+        _exit_db_missing(cfg.paths.db)
     except IdMigrationRequiredError as e:
         console.print(f"[red]✗[/] {e}")
         raise typer.Exit(code=1) from e
@@ -187,7 +245,7 @@ def init(language: str | None = _LANGUAGE_OPT) -> None:
         console.print(f"[red]✗[/] Некорректная схема полей (anki.fields в language.yaml): {e}")
         raise typer.Exit(code=1) from e
 
-    _open_db(cfg)
+    _open_db(cfg, create=True)
     console.print(f"[green]✓[/] БД создана: {cfg.paths.db}")
 
     async def _run() -> None:
@@ -633,6 +691,9 @@ async def _run_backfill(
     pending = sum(1 for c in cards if not is_complete(c))
     if limit:
         pending = min(pending, limit)
+    if dry_run:
+        # «0 карточек» в пробном прогоне чаще значит «не та база», чем «всё готово».
+        console.print(f"[dim]База: {db.path}[/]", soft_wrap=True)
     console.print(f"[cyan]→[/] {stage}: {pending} карточек, по {chunk} за вызов")
     with Progress(
         SpinnerColumn(),
@@ -941,6 +1002,7 @@ def stats(
             "anki_cache": anki_cached,
             "streak_days": streak,
             "total_words": total_words,
+            "db_path": str(cfg.paths.db),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
@@ -958,6 +1020,7 @@ def stats(
         f"🔥 Стрик: {streak} дн." if streak else "Стрик прерван — запушите что-нибудь сегодня"
     )
     console.print(f"{streak_line}   [dim]|[/]   📚 Всего слов: {total_words}")
+    console.print(f"[dim]База: {cfg.paths.db}[/]", soft_wrap=True)
 
 
 @app.command()
@@ -992,6 +1055,7 @@ def doctor(
                 {
                     "problems": [p.model_dump() for p in problems],
                     "images": images_summary,
+                    "db_path": str(cfg.paths.db),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -1016,6 +1080,7 @@ def doctor(
                 f"не найдено: {images_summary['failed_no_result']}, "
                 f"не существительное: {images_summary['skipped_not_noun']}[/]"
             )
+        console.print(f"[dim]ℹ База: {cfg.paths.db}[/]", soft_wrap=True)
 
     if problems:
         raise typer.Exit(code=1)
@@ -1087,6 +1152,11 @@ def migrate_ids_cmd(
     перезапускать сколько угодно раз: если уже мигрировано — ничего не делает.
     """
     cfg = get_config()
+
+    # Без этой проверки needs_migration() на несуществующем файле отвечает False,
+    # и команда рапортует «уже мигрировано» про базу, которой нет.
+    if not cfg.paths.db.exists():
+        _exit_db_missing(cfg.paths.db)
 
     if not needs_migration(cfg.paths.db):
         if as_json:

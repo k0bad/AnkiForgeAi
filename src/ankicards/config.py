@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import Literal
@@ -15,23 +17,83 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
-BUNDLED_LANGUAGES_DIR = _PACKAGE_DIR / "languages"
-BUNDLED_PROMPTS_DIR = _PACKAGE_DIR / "prompts"
+# Корень git checkout'а, если пакет из него и импортирован (src/ankicards → ../..).
+_SOURCE_ROOT = _PACKAGE_DIR.parents[1]
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if not (PROJECT_ROOT / "languages").is_dir():
-    # Installed from PyPI (pip/uv tool install) — no sibling languages/ dir
-    # next to the package. config.yaml / data / media live in the directory
-    # the user runs `ankiforgeai` from instead. languages/ and prompts/
-    # fall back to the copies bundled inside the package (see pyproject.toml
-    # tool.hatch.build.targets.wheel.force-include and languages_dir() below).
-    PROJECT_ROOT = Path.cwd()
+
+def _shipped_dir(name: str) -> Path:
+    """languages/ или prompts/, приехавшие вместе с кодом: в wheel — копия внутри
+    пакета (pyproject.toml → tool.hatch.build.targets.wheel.force-include), в
+    editable-установке из checkout'а — каталог в его корне. Второе нужно, когда
+    ANKIFORGEAI_ROOT указывает на каталог с одними данными: без него профили
+    языков искались бы в src/ankicards/languages, которого в checkout'е нет."""
+    bundled = _PACKAGE_DIR / name
+    return bundled if bundled.is_dir() else _SOURCE_ROOT / name
+
+
+BUNDLED_LANGUAGES_DIR = _shipped_dir("languages")
+BUNDLED_PROMPTS_DIR = _shipped_dir("prompts")
+
+# Явный корень проекта (issue #83) — где лежат config.yaml, .env, data/, media/.
+ROOT_ENV_VAR = "ANKIFORGEAI_ROOT"
+
+# Откуда взялся PROJECT_ROOT — для сообщений, которые этот путь показывают.
+ROOT_SOURCE_LABELS: dict[str, str] = {
+    "env": f"из {ROOT_ENV_VAR}",
+    "package": "по расположению пакета",
+    "cwd": "текущий каталог",
+}
+
+
+def resolve_project_root(
+    env: Mapping[str, str] | None = None,
+    source_root: Path = _SOURCE_ROOT,
+    cwd: Path | None = None,
+) -> tuple[Path, str]:
+    """Корень проекта и его источник (ключ ROOT_SOURCE_LABELS), по убыванию приоритета:
+
+    1. ANKIFORGEAI_ROOT, если задан, — явное указание всегда главнее догадок;
+    2. checkout, из которого импортирован пакет (рядом с ним есть languages/);
+    3. текущий каталог — установка из PyPI (pip/uv tool install): рядом с пакетом
+       languages/ нет, config.yaml / data / media живут там, откуда запущен
+       `ankiforgeai`, а languages/ и prompts/ берутся из копий в wheel.
+
+    Второй пункт привязывает данные к исходникам, а не к cwd: под `PYTHONPATH` на
+    воркдерево или с editable-установкой из другого checkout'а команда молча
+    работает с чужой базой. ANKIFORGEAI_ROOT это перекрывает.
+    """
+    env = os.environ if env is None else env
+    explicit = env.get(ROOT_ENV_VAR, "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve(), "env"
+    if (source_root / "languages").is_dir():
+        return source_root, "package"
+    return cwd or Path.cwd(), "cwd"
+
+
+PROJECT_ROOT, PROJECT_ROOT_SOURCE = resolve_project_root()
 
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 
 
+def shadowed_cwd_config(cwd: Path | None = None) -> Path | None:
+    """config.yaml в текущем каталоге, который команда НЕ прочитает, потому что
+    PROJECT_ROOT — другой каталог (issue #83); None, если такого расхождения нет.
+
+    Типичный случай — запуск из основного checkout'а, когда код (а с ним и корень)
+    взят из воркдерева: человек ждёт свою базу, а получает соседнюю.
+    """
+    here = cwd or Path.cwd()
+    candidate = here / "config.yaml"
+    if not candidate.is_file():
+        return None
+    if here.resolve() == PROJECT_ROOT.resolve():
+        return None
+    return candidate
+
+
 def languages_dir() -> Path:
-    """Root dir for language profiles: PROJECT_ROOT/languages, or bundled if absent."""
+    """Root dir for language profiles: PROJECT_ROOT/languages, or the shipped copy if absent."""
     checkout_dir = PROJECT_ROOT / "languages"
     return checkout_dir if checkout_dir.is_dir() else BUNDLED_LANGUAGES_DIR
 

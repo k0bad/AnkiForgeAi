@@ -181,7 +181,10 @@ def _generate_first_card(count: int) -> str:
         )
 
     try:
-        cli_init()
+        # language=None явно: вызов в обход typer не подставляет значения по
+        # умолчанию, и без аргумента сюда пришёл бы сам typer.Option(...) — объект,
+        # который _cfg() принимает за код языка. init тогда падал, не создав базу.
+        cli_init(language=None)
         return asyncio.run(_run())
     except Exception as e:
         return (
