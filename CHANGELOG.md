@@ -5,6 +5,14 @@ All notable changes to AnkiForgeAI will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `ANKIFORGEAI_ROOT` environment variable pins the project root — where `config.yaml`,
+  `.env`, `data/` and `media/` are looked up — ahead of the old inference. That inference
+  took the checkout the package was imported from, not the directory the command ran in,
+  so worktree code (`PYTHONPATH=<worktree>/src`, or an editable install pointing at
+  another checkout) silently read the worktree's config and base. Every command now also
+  warns on stderr when the current directory holds a `config.yaml` it is not reading.
+  `stats` and `doctor` print the DB path (`db_path` in their `--json`; existing keys
+  unchanged), and so does `--dry-run`. Closes #83.
 - `ankiforgeai enrich topics` — sorts cards into topics, which is where the `topic::`
   Anki tag comes from. Cards imported from a picture dictionary get theirs for free
   (such a source keeps its own tree, `dyr::fugler`), but a word typed in from a lesson or a
@@ -68,6 +76,12 @@ All notable changes to AnkiForgeAI will be documented in this file.
   review. Re-accepting a card neither duplicates the tag nor rewrites the first date.
 
 ### Changed
+- Only `ankiforgeai init` (and `setup`, through it) creates a missing local DB. Every
+  other command now stops with exit code 1, naming the path it looked at and pointing at
+  `init`, instead of quietly creating an empty schema there — which, at the wrong path,
+  reported "0 cards" and left a stray `data/ankicards.db` behind. `migrate-ids` no longer
+  reports "already migrated" for a base that does not exist. `Database()` keeps creating
+  by default; the CLI opens with `create=False`.
 - Dedupe now strips indefinite articles as well as the infinitive marker before
   comparing words, and the list lives in the language profile (`lemma_prefixes` in
   `languages/{code}/language.yaml`; `nb`: `å en ei et ei/en`). A textbook word list
@@ -128,6 +142,13 @@ All notable changes to AnkiForgeAI will be documented in this file.
   `{"problems": [...], "images": {...}}` instead of a bare list — so `doctor` no longer
   looks clean just because it found zero *inconsistencies* when many nouns simply never
   got a picture. Closes #73 (part 2).
+
+### Fixed
+- `ankiforgeai setup` never actually ran `init` before generating the first cards. It
+  calls `init` as a plain function, bypassing typer, so the omitted `--language` arrived
+  as the `typer.Option(...)` object itself; that is truthy, was taken for a language code,
+  and `init` crashed before creating the DB or the Note Type. The wizard caught it and
+  reported "couldn't generate cards yet". Every test stubbed `init` out, so none saw it.
 
 ## [0.5.0] — 2026-08-18
 

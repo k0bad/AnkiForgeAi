@@ -30,6 +30,14 @@ class IdMigrationRequiredError(RuntimeError):
     перед тем, как эта версия сможет работать с базой (см. migrate_ids.py)."""
 
 
+class DatabaseNotFoundError(FileNotFoundError):
+    """Файла базы нет, а открыть её попросили без создания (Database(..., create=False))."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"база не найдена: {path}")
+        self.path = path
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (
     id                  INTEGER PRIMARY KEY,
@@ -85,7 +93,13 @@ CREATE INDEX IF NOT EXISTS idx_anki_word ON anki_cache(word);
 class Database:
     """Тонкая обёртка над sqlite3 с явными транзакциями."""
 
-    def __init__(self, path: Path, default_language: str = "nb") -> None:
+    def __init__(self, path: Path, default_language: str = "nb", *, create: bool = True) -> None:
+        """create=False — только открыть существующую базу, а при её отсутствии
+        поднять DatabaseNotFoundError, ничего не создав на диске (ни файла, ни
+        каталога). Так открывают базу CLI-команды кроме init/setup (issue #83):
+        молча созданная пустая база по неверному пути выглядит как «0 карточек»."""
+        if not create and not path.exists():
+            raise DatabaseNotFoundError(path)
         self.path = path
         self.default_language = default_language
         self.path.parent.mkdir(parents=True, exist_ok=True)

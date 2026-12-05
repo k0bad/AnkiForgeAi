@@ -103,7 +103,7 @@ ankiforgeai init              # creates the local DB and the Anki Note Type
 don't want to set up a separate API key — see [No API subscription?](#no-api-subscription-use-your-claude-code-login)
 below for what that needs and what it trades off.
 
-`config.yaml`, `data/`, and `media/` are created in whatever directory you run `ankiforgeai` from — `cd` into a project folder first (e.g. `mkdir ~/ankiforgeai && cd ~/ankiforgeai`).
+`config.yaml`, `data/`, and `media/` are created in whatever directory you run `ankiforgeai` from — `cd` into a project folder first (e.g. `mkdir ~/ankiforgeai && cd ~/ankiforgeai`), or set `ANKIFORGEAI_ROOT` to that folder to use it from anywhere. Only `init` creates the local DB; other commands stop and print the path they looked at if it is missing.
 
 `setup` also asks for your LLM/image API keys directly (masked input, written to
 `.env`) and, if given one, offers to generate and push a small first batch of cards

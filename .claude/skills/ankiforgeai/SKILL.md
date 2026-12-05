@@ -62,10 +62,10 @@ ankiforgeai push --json   # → {"pushed": N, "level_hints": [...]}
 ankiforgeai sync --json   # → {"synced": N}
 
 # Status check anytime
-ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N}
+ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N, "streak_days": N, "total_words": N, "db_path": "..."}
 
 # Consistency check (approved/pushed cards vs enrich/images config toggles)
-ankiforgeai doctor --json  # → JSON array of problems, [] = clean; exit 1 if any found
+ankiforgeai doctor --json  # → {"problems": [...], "images": {...}, "db_path": "..."}; problems [] = clean; exit 1 if any found
 ```
 
 ## Typical end-to-end flow
@@ -102,6 +102,13 @@ sqlite3 data/ankicards.db "SELECT details FROM audit_log WHERE card_id='<id>' AN
 Note Type creation, needs Anki open) are one-time/rare — safe to ask the user to run
 these themselves rather than scripting around them. `.env` holds secrets: never read
 it, never print values loaded from it (see CLAUDE.md → Security).
+
+A command that stops with `✗ Базы нет: <path>` (exit 1), or counts that are
+unexpectedly zero, usually means the wrong project root rather than an empty
+vocabulary: `ankiforgeai` reads `config.yaml` and `data/` from the checkout its code
+came from, or from `ANKIFORGEAI_ROOT` if set (see CLAUDE.md → Config). Show the user
+the path (`stats --json` → `db_path`) and ask; don't run `init` to make the error go
+away — that creates an empty base in the wrong place.
 
 ## Full architecture
 

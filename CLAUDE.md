@@ -39,13 +39,14 @@ ankiforgeai enrich examples        # догон примера с перевод
                            # Статус карточки не меняют — это дозаполнение полей
 ankiforgeai push
 ankiforgeai sync
-ankiforgeai stats
+ankiforgeai stats           # also prints the DB path (`db_path` in --json)
 ankiforgeai doctor          # consistency check: enrich/images config toggles vs actual card data
 ankiforgeai delete <id> [<id> ...]  # permanently delete cards, frees their id for reuse (irreversible)
 ankiforgeai setup           # interactive wizard: pick language, provider, Anki URL → writes config.yaml
 
 # Setup (run after install; safe to re-run)
 ankiforgeai init                    # creates the SQLite schema + the LanguageCard note type in Anki
+                                     # (the only command that creates a missing DB — see Config)
                                      # (name comes from languages/{language}/language.yaml anki.note_type,
                                      #  must match anki.note_type in config.yaml; requires Anki running
                                      #  with AnkiConnect for the note-type half). If the note type already
@@ -123,6 +124,15 @@ Review can interrupt at any stage — user sees pending/review cards and accepts
 ## Config
 
 `config.yaml` is the main config; `.env` holds secrets (see `.env.example`).
+
+Where they are looked up — `config.PROJECT_ROOT`, which also anchors the relative `paths:` (`data/`, `media/`) — is decided at import (issue #83), first match wins:
+1. `ANKIFORGEAI_ROOT` environment variable, if set (relative values resolve against cwd);
+2. the checkout the package was imported from (a `languages/` dir next to `src/`);
+3. cwd — a PyPI install, no checkout around the package.
+
+Case 2 ties the data to the *source*, not to cwd: under `PYTHONPATH=<worktree>/src`, or an editable install pointing at another checkout, every command silently reads that checkout's `config.yaml` and base. Set `ANKIFORGEAI_ROOT` to pin the root. Every command warns on stderr when cwd holds its own `config.yaml` that isn't being read (`config.shadowed_cwd_config`). There is no `--project-root` flag: `log.py` loads `config.yaml` at import, before a typer callback could switch roots. `languages/`/`prompts/` missing under the root fall back to the copies shipped with the code (inside the wheel, or the checkout root for an editable install).
+
+Only `ankiforgeai init` creates a missing SQLite base (`setup` gets it through `init`). Every other command stops with exit 1, naming the path and pointing at `init` — `cli._open_db` opens with `Database(path, create=False)`, which raises `DatabaseNotFoundError` without touching the disk. A base silently created at the wrong path used to look like "0 cards". `Database()` itself still defaults to `create=True`, so tests and `scripts/` opening a temporary or fresh base need nothing extra. `stats` and `doctor` print the DB path (`db_path` in their `--json`), and so does every `--dry-run`.
 
 Key settings to know:
 - `language: nb` — active language profile, must match a `languages/{code}/` directory. Every data-touching command (`ingest`, `review`, `push`, `sync`, `delete`, `stats`, `doctor`, `init`) also takes a per-invocation `--language`/`-l` override (issue #63) — cards, dedupe, review listings, and Anki push/sync are all scoped by language (via `Card.language` and a `language` column on `cards`/`anki_cache`), so `nb` and `de` vocab can coexist in one local DB without cross-contaminating dedupe or accidentally pushing the wrong language. `stats`/`doctor` default to a combined all-languages view when `--language` is omitted; everything else defaults to `cfg.language`. No single command fans out to multiple languages at once yet (`ingest topic ... --languages nb,de`) — still one language per invocation, just without hand-editing `config.yaml` between runs.
