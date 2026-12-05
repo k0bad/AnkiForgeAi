@@ -135,7 +135,7 @@ Code Agent Skill в том же репозитории. Второе не упа
 │     └─ examples.py (LLM: пример + перевод)                      │
 │                                                                 │
 │  4. MEDIA (для accepted карточек, если auto_media=True)          │
-│     ├─ edge-tts → {card.id}_nb.mp3 в media/audio/               │
+│     ├─ edge-tts → {card.id}_{lang}.mp3 в media/audio/             │
 │     └─ images.provider → {card.id}.jpg в media/images/ (nouns)  │
 │                                                                 │
 │  5. DB SAVE → status=approved                                   │
@@ -431,7 +431,7 @@ CREATE TABLE cards (
     topic           TEXT,                    -- mat, klær, dyr, reise...
     source          TEXT,                    -- nrk, manual, topic-gen, url:...
     image           TEXT,                    -- имя файла (не путь!) напр. {id}.jpg
-    audio           TEXT,                    -- имя файла (не путь!) напр. {id}_nb.mp3
+    audio           TEXT,                    -- имя файла (не путь!) напр. {id}_{lang}.mp3
     tags            TEXT,                    -- JSON list: ["topic::mat", "level::a2"]
     status          TEXT NOT NULL DEFAULT 'pending',  -- pending/review/approved/pushed/skipped/suspended
     date_added      TEXT NOT NULL,           -- ISO date
@@ -489,7 +489,7 @@ CREATE TABLE anki_cache (
 3. **Не хардкодить язык** — всё через `get_language()` + `language.yaml`.
 4. **Не хранить пути к файлам в БД** — только имена файлов (`card.image = "abc.jpg"`, не `"media/images/abc.jpg"`).
 5. **Все операции с БД — в транзакциях** через `db.connect()`.
-6. **Имена медиа-файлов детерминированы:** `{card.id}_nb.mp3`, `{card.id}.jpg`.
+6. **Имена медиа-файлов детерминированы:** `{card.id}_{card.language}.mp3`, `{card.id}.jpg`.
 7. **Source of truth = Anki**, не SQLite. SQLite — staging + audit + кэш.
 8. **Норвежский — только Bokmål (`nb`)**. Остальные языковые профили (`de`/`en`/`es`) полностью
    реализованы и независимы друг от друга; Nynorsk можно добавить так же — отдельным `language.yaml`
