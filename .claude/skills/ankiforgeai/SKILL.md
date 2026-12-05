@@ -54,12 +54,16 @@ ankiforgeai review edit    <id> -f word=... -f translation=... -f example=... -f
 
 # 4. Push approved cards to Anki (requires Anki running with AnkiConnect on :8765)
 ankiforgeai push --json   # → {"pushed": N, "level_hints": [...]}
+# Each card goes to its own deck: the first matching rule in config.yaml → anki.deck_rules
+# (by source/topic glob, e.g. source "bildetema:*" → Bildetema, topic "kap*" →
+# Norsk::Læreboka), otherwise the language profile's deck. Missing decks are created.
+# `--deck NAME` sends the whole run to NAME instead — only when the user asks for it.
 # level_hints is [] unless a level has enough cards in Anki AND most of them are already
 # well-reviewed (mature intervals) — each hint means "this level is solid, consider the
 # next one". If non-empty, tell the user in chat which level and what's next.
 
 # 5. Refresh local dedupe cache from Anki (run after manual edits in Anki itself)
-ankiforgeai sync --json   # → {"synced": N}
+ankiforgeai sync --json   # → {"synced": N}  (default deck + every anki.deck_rules deck)
 
 # Status check anytime
 ankiforgeai stats --json  # → {"pending": N, "review": N, "approved": N, "pushed": N, "suspended": N, "skipped": N, "anki_cache": N}

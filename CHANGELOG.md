@@ -5,6 +5,22 @@ All notable changes to AnkiForgeAI will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `anki.deck_rules` in `config.yaml` — permanent deck routing for `push` (#85). One deck
+  per language profile was not enough: a base holds sets that live in different decks
+  for good (textbook chapters, a picture dictionary), and `push --deck` only separates
+  them one run at a time. A rule matches a card on `source` and/or `topic` —
+  case-sensitive fnmatch globs, both must match when both are given — and the first
+  match wins; no match keeps the profile's deck. `{ source: "bildetema:*", deck:
+  Bildetema }` needs the glob: imported sources carry a per-record suffix, so an exact
+  `bildetema` matches nothing. An optional `language:` scopes a rule to one profile.
+  Unknown keys and a rule with neither `source` nor `topic` are config errors. `push`
+  creates every missing deck and records each card's deck in the audit log;
+  `push --deck` still overrides everything for one run. `sync` and the level hint after
+  `push` now cover the default deck plus every rule deck, counting a note once even
+  though `deck:Norsk` also matches `Norsk::Læreboka`. And `sync` no longer takes a note
+  that merely left the synced decks — a rule removed, a deck renamed — for one deleted
+  in Anki: it asks `notesInfo` first, so dropping a rule cannot delete that deck's
+  cards locally and free their ids.
 - `ankiforgeai enrich topics` — sorts cards into topics, which is where the `topic::`
   Anki tag comes from. Cards imported from a picture dictionary get theirs for free
   (such a source keeps its own tree, `dyr::fugler`), but a word typed in from a lesson or a

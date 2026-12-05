@@ -82,13 +82,16 @@ class _FakeAnki:
         self._notes: dict[int, dict] = {}
         self._next_id = 1000
 
-    async def ensure_deck(self) -> None:
+    def deck_for(self, card: Card) -> str:
+        return "Norsk"
+
+    async def ensure_deck(self, *decks: str) -> None:
         pass
 
     async def model_names(self) -> list[str]:
         return self._models
 
-    async def add_note(self, fields: dict, tags: list[str]) -> int:
+    async def add_note(self, fields: dict, tags: list[str], deck: str | None = None) -> int:
         note_id = self._next_id
         self._next_id += 1
         self._notes[note_id] = {"fields": fields, "tags": tags}

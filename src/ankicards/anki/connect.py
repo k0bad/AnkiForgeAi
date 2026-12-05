@@ -15,14 +15,18 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
 from .._net import http_retry
 from ..config import Config, resolve_anki_profile
 from ..log import get_logger
+
+if TYPE_CHECKING:
+    from ..models import Card
 
 logger = get_logger(__name__)
 
@@ -34,6 +38,23 @@ class AnkiConnectError(Exception):
     """Ошибка от AnkiConnect или сетевая."""
 
 
+async def search_decks(
+    find: Callable[[str], Awaitable[list[int]]], decks: Iterable[str], query: str = ""
+) -> list[int]:
+    """Выполнить поиск (find_notes или find_cards) по каждой колоде и склеить без повторов.
+
+    `deck:X` в Anki матчит и подколоды: при колодах `Norsk` и `Norsk::Læreboka`
+    заметка из второй приходит из обоих запросов — и считается один раз.
+    Порядок — как пришло, первое появление.
+    """
+    found: dict[int, None] = {}
+    for deck in dict.fromkeys(decks):
+        full = f'deck:"{deck}" {query}'.strip()
+        for item_id in await find(full):
+            found.setdefault(int(item_id), None)
+    return list(found)
+
+
 class AnkiConnect:
     """Тонкая обёртка над AnkiConnect API."""
 
@@ -42,13 +63,21 @@ class AnkiConnect:
     ) -> None:
         profile = resolve_anki_profile(cfg)
         self.url = profile.url
-        # deck — разовая подмена колоды на один запуск (`push --deck`). Постоянная
-        # живёт в languages/{code}/language.yaml, но это файл общего профиля языка:
-        # отправить один набор карточек в отдельную колоду, не переписав его для
-        # всех, иначе было нечем.
+        # deck — разовая подмена колоды на один запуск (`push --deck`): перекрывает
+        # и колоду профиля языка, и правила anki.deck_rules — все карточки этого
+        # запуска идут в неё. Пустая строка — «не задано».
         self.deck = deck or profile.deck_name
+        self._deck_override = deck or None
+        self._profile = profile
         self.note_type = profile.note_type
         self._timeout = timeout
+
+    def deck_for(self, card: Card) -> str:
+        """Колода, в которую идёт карточка: `--deck`, если задан, иначе первое
+        совпавшее правило anki.deck_rules, иначе колода профиля языка."""
+        if self._deck_override:
+            return self._deck_override
+        return self._profile.deck_for(source=card.source, topic=card.topic, language=card.language)
 
     @http_retry
     async def _post(self, payload: dict[str, Any]) -> Any:
@@ -80,11 +109,12 @@ class AnkiConnect:
     async def deck_names(self) -> list[str]:
         return cast(list[str], await self._call("deckNames"))
 
-    async def ensure_deck(self) -> None:
-        """Создать deck, если не существует."""
-        existing = await self.deck_names()
-        if self.deck not in existing:
-            await self._call("createDeck", deck=self.deck)
+    async def ensure_deck(self, *decks: str) -> None:
+        """Создать колоды, которых ещё нет; без аргументов — self.deck."""
+        existing = set(await self.deck_names())
+        for deck in dict.fromkeys(decks or (self.deck,)):
+            if deck not in existing:
+                await self._call("createDeck", deck=deck)
 
     # ───────────── Model / Note Type ─────────────
 
@@ -136,10 +166,12 @@ class AnkiConnect:
 
     # ───────────── Notes ─────────────
 
-    async def add_note(self, fields: dict[str, str], tags: list[str]) -> int:
-        """Добавить заметку, вернуть note_id."""
+    async def add_note(
+        self, fields: dict[str, str], tags: list[str], deck: str | None = None
+    ) -> int:
+        """Добавить заметку в deck (по умолчанию self.deck), вернуть note_id."""
         note = {
-            "deckName": self.deck,
+            "deckName": deck or self.deck,
             "modelName": self.note_type,
             "fields": fields,
             "tags": tags,

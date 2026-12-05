@@ -54,8 +54,8 @@ def _make_config(tmp_path: Path) -> Config:
 
 
 class _FakeAnki:
-    """Двойник AnkiConnect: без реального HTTP, только model_names/ensure_deck/
-    add_note/store_media."""
+    """Двойник AnkiConnect: без реального HTTP, только deck_for/model_names/
+    ensure_deck/add_note/store_media."""
 
     def __init__(self, models: list[str], rename_media: bool = False) -> None:
         self._models = models
@@ -65,13 +65,16 @@ class _FakeAnki:
         # storeMediaFile в этом случае вернёт другое имя.
         self._rename_media = rename_media
 
-    async def ensure_deck(self) -> None:
+    def deck_for(self, card: Card) -> str:
+        return "Norsk"
+
+    async def ensure_deck(self, *decks: str) -> None:
         pass
 
     async def model_names(self) -> list[str]:
         return self._models
 
-    async def add_note(self, fields: dict, tags: list[str]) -> int:
+    async def add_note(self, fields: dict, tags: list[str], deck: str | None = None) -> int:
         self.added.append(fields)
         return len(self.added)
 

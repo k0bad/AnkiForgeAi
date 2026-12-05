@@ -28,6 +28,33 @@ anki:
   # Имена медиа-файлов: {ID}_nb.mp3 и {ID}.jpg
   # AnkiConnect копирует их в collection.media при push
 
+  # Раскладка карточек по колодам при push. deck_name выше — колода по умолчанию
+  # (anki.deck_name из languages/{language}/language.yaml, если там задан, важнее).
+  # Правило ловит карточки по source и/или topic — шаблоны в духе fnmatch (*, ?, [...]),
+  # с учётом регистра; заданы оба — должны совпасть оба. Срабатывает первое
+  # совпавшее правило, ни одно не совпало — колода по умолчанию. Недостающие колоды
+  # push создаёт сам; `push --deck NAME` перекрывает правила на один запуск.
+  # Необязательный language: nb — правило только для этого языка (без него — для
+  # всех; в базе с несколькими языками лучше указать, иначе `sync --language xx`
+  # затянет колоду правила в кэш дедупликации и того языка).
+  #
+  # Какие бывают source (тег source:: в Anki — то, что до первого двоеточия):
+  #   topic-gen               — ankiforgeai ingest topic
+  #   url:<адрес>             — ankiforgeai ingest url        → шаблон "url:*"
+  #   manual, lesson, wordlist-import, excel / excel:<лист>  — ручные импорты
+  #   bildetema:V0001         — импорт с номером записи       → шаблон "bildetema:*"
+  # Источник с суффиксом через двоеточие точным именем не поймать: нужен шаблон
+  # ("bildetema:*"; "excel*" — и excel, и excel:<лист>).
+  #
+  # sync и подсказка об уровне после push обходят колоду по умолчанию и колоды
+  # всех правил. Удалить правило безопасно: уже отправленные карточки остаются в
+  # своей колоде, sync просто перестаёт её обходить и не считает их удалёнными.
+  deck_rules: []
+  # deck_rules:
+  #   - { source: "bildetema:*", deck: Bildetema }
+  #   - { topic: "kap*", deck: "Norsk::Læreboka" }
+  #   - { source: "topic-gen", topic: "reise", deck: "Norsk::Reise", language: nb }
+
 dedupe:
   # Пороги сходства (rapidfuzz, 0-100)
   exact_match_field: Word        # точное совпадение по этому полю → merge

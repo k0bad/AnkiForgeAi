@@ -5,13 +5,14 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
@@ -47,10 +48,74 @@ class PathsConfig(BaseModel):
     prompts_dir: Path
 
 
+class DeckRule(BaseModel):
+    """Одно правило `anki.deck_rules`: карточки с таким source и/или topic — в эту колоду.
+
+    source и topic — шаблоны в духе fnmatch (`*`, `?`, `[...]`), с учётом регистра
+    (fnmatchcase: обычный fnmatch на Windows регистр игнорирует). Заданы оба — должны
+    совпасть оба. Карточка без source/topic под соответствующее условие не попадает:
+    `topic: "*"` значит «любая тема», а не «тема не важна».
+
+    Формы source, которые встречаются в базе (тег `source::` в Anki — то, что до
+    первого двоеточия): `topic-gen` (`ingest topic`), `url:<адрес>` (`ingest url`),
+    `manual`, а импорты из внешних наборов несут свой префикс и часто номер записи
+    после двоеточия — `bildetema:V0001`. Поэтому почти всегда нужен шаблон
+    (`bildetema:*`), а не точное имя: `source: bildetema` не совпадёт ни с одной.
+
+    language — необязательное сужение правила до одного языкового профиля. Без него
+    правило действует для всех языков, и его колода входит в `sync` каждого из них.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    deck: str = Field(min_length=1)
+    source: str | None = Field(default=None, min_length=1)
+    topic: str | None = Field(default=None, min_length=1)
+    language: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _needs_a_condition(self) -> DeckRule:
+        if self.source is None and self.topic is None:
+            raise ValueError(
+                f"правило anki.deck_rules для колоды {self.deck!r} должно задать source "
+                "и/или topic — без условия оно забирало бы все карточки, и правила после "
+                "него никогда бы не срабатывали; колода для всех остальных — anki.deck_name"
+            )
+        return self
+
+    def matches(self, *, source: str | None, topic: str | None, language: str) -> bool:
+        if self.language is not None and self.language != language:
+            return False
+        if self.source is not None and (source is None or not fnmatchcase(source, self.source)):
+            return False
+        return self.topic is None or (topic is not None and fnmatchcase(topic, self.topic))
+
+
 class AnkiConfig(BaseModel):
     url: str = "http://127.0.0.1:8765"
     deck_name: str = "Norsk"
     note_type: str = "LanguageCard"
+    # Постоянная раскладка карточек по колодам (issue #85): первое совпавшее правило
+    # решает, нет совпадения — deck_name. Живёт здесь, а не в language.yaml: какие
+    # наборы держать в отдельных колодах — дело пользователя, не общего профиля языка.
+    deck_rules: list[DeckRule] = Field(default_factory=list)
+
+    def deck_for(self, *, source: str | None, topic: str | None, language: str) -> str:
+        """Колода для карточки: первое подходящее правило, иначе deck_name."""
+        for rule in self.deck_rules:
+            if rule.matches(source=source, topic=topic, language=language):
+                return rule.deck
+        return self.deck_name
+
+    def decks(self, language: str) -> list[str]:
+        """Все колоды, куда могут попасть карточки языка: deck_name и колоды правил,
+        применимых к language. Без повторов, в порядке объявления."""
+        rule_decks = [
+            rule.deck
+            for rule in self.deck_rules
+            if rule.language is None or rule.language == language
+        ]
+        return list(dict.fromkeys([self.deck_name, *rule_decks]))
 
 
 class DedupeConfig(BaseModel):
@@ -388,12 +453,16 @@ def resolve_anki_profile(cfg: Config) -> AnkiConfig:
     config.yaml один раз для языка, активного на момент setup (issue #63): без этой
     функции AnkiConnect/sync/check_level_progress продолжали бы читать deck/note_type
     языка, который был активен при setup, а не текущего cfg.language.
+
+    deck_rules берутся из config.yaml как есть: в профиле языка их нет, и deck_name
+    выше для них лишь колода «по умолчанию» — см. AnkiConfig.deck_for/decks.
     """
     profile = get_language(cfg.language).anki
     return AnkiConfig(
         url=cfg.anki.url,
         deck_name=profile.deck_name or cfg.anki.deck_name,
         note_type=profile.note_type or cfg.anki.note_type,
+        deck_rules=cfg.anki.deck_rules,
     )
 
 
